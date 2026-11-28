@@ -46,6 +46,45 @@ class TestCopilotProfile:
             "has no applyTo, which Copilot CLI needs to apply the file",
         ), f"Expected applyTo loss, got {result!r}"
 
+    @pytest.mark.parametrize(
+        ("header", "expected", "losses"),
+        [
+            (
+                {"name": "Rule", "paths": ["src/*.{ts,tsx}", "*.py"]},
+                {"name": "Rule", "applyTo": "src/*.ts,src/*.tsx,*.py"},
+                (),
+            ),
+            ({"paths": ["**"]}, {"applyTo": "**"}, ()),
+            (
+                {"paths": ["a[,]b", "*.py"]},
+                {"applyTo": "*.py"},
+                ("drops paths pattern 'a[,]b': applyTo cannot hold a comma",),
+            ),
+            (
+                {"paths": ["a[,]b"]},
+                {},
+                (
+                    "drops paths pattern 'a[,]b': applyTo cannot hold a comma",
+                    "has no applyTo, which Copilot CLI needs to apply the file",
+                ),
+            ),
+        ],
+    )
+    def test_claude_paths_become_apply_to(
+        self, header: Frontmatter, expected: Frontmatter, losses: tuple[str, ...]
+    ) -> None:
+        """Rewrite a Claude-scoped instruction into Copilot's applyTo."""
+        item = Builder.item(Kind.INSTRUCTION, frontmatter=header)
+
+        for profile in (CopilotProfile(), VSCodeProfile()):
+            result = profile.render(item)
+            document = FrontmatterCodec().parse(result.files[0].content)
+            assert document.frontmatter == expected, (
+                f"Expected {expected!r} from {profile.name}, got {result!r}"
+            )
+        result = CopilotProfile().render(item)
+        assert result.losses == losses, f"Expected {losses!r}, got {result!r}"
+
     def test_prompt_is_refused_with_vscode_hint(self) -> None:
         """Direct unsupported prompts to the VS Code profile."""
         result = CopilotProfile().render(Builder.item(Kind.PROMPT))

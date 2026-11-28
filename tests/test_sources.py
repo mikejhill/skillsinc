@@ -122,6 +122,155 @@ class TestSourceReader:
 
         assert_item_error(SourceReader().read(Builder.source(library)), message)
 
+    def test_instructions_in_subfolders_keep_flat_names(self, library: Path) -> None:
+        """Read instructions from nested folders, skipping excluded folders."""
+        (library / "instructions/python/tools").mkdir(parents=True)
+        (library / "instructions/python/tools/uv.instructions.md").write_text(
+            "Use uv.", encoding="utf-8"
+        )
+        (library / "instructions/.drafts").mkdir()
+        (library / "instructions/.drafts/draft.md").write_text(
+            "Draft", encoding="utf-8"
+        )
+        (library / "agents/nested").mkdir()
+        (library / "agents/nested/other.agent.md").write_text(
+            "---\ndescription: Other\n---\nBody", encoding="utf-8"
+        )
+        source = replace(Builder.source(library), exclude=(".*",))
+
+        items = SourceReader().read(source)
+
+        assert [item.selector for item in items] == [
+            "agents/reviewer",
+            "instructions/global",
+            "instructions/scoped",
+            "instructions/uv",
+            "prompts/ask",
+            "skills/sample",
+        ], f"Expected nested instruction only, got {items!r}"
+        assert items[3].file_name == "uv.instructions.md", (
+            f"Expected the file name without folders, got {items[3]!r}"
+        )
+
+    def test_same_instruction_name_in_two_folders_marks_the_item(
+        self, library: Path
+    ) -> None:
+        """Flat names make one name in two folders ambiguous."""
+        (library / "instructions/python").mkdir()
+        (library / "instructions/python/global.md").write_text(
+            "Other", encoding="utf-8"
+        )
+
+        assert_item_error(
+            SourceReader().read(Builder.source(library)), "two instructions"
+        )
+
+    def test_case_only_instruction_names_mark_the_item(self, library: Path) -> None:
+        """Names differing only in case collide on case-insensitive systems."""
+        (library / "instructions/team").mkdir()
+        (library / "instructions/team/Global.md").write_text("Other", encoding="utf-8")
+
+        assert_item_error(
+            SourceReader().read(Builder.source(library)), "ignoring letter case"
+        )
+
+    def test_nested_walk_skips_linked_folders(
+        self, library: Path, tmp_path: Path
+    ) -> None:
+        """Never follow a symbolic link out of the library."""
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "leak.md").write_text("Leak", encoding="utf-8")
+        try:
+            (library / "instructions/linked").symlink_to(
+                outside, target_is_directory=True
+            )
+        except OSError:
+            pytest.skip("symlinks are not available")
+
+        items = SourceReader().read(Builder.source(library))
+
+        assert "instructions/leak" not in [item.selector for item in items], (
+            f"Expected the linked folder skipped, got {items!r}"
+        )
+
+    def test_nested_walk_skips_junctions(
+        self, library: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Never follow a Windows junction out of the library."""
+        junction = library / "instructions/junction"
+        junction.mkdir()
+        (junction / "leak.md").write_text("Leak", encoding="utf-8")
+        monkeypatch.setattr(Path, "is_junction", lambda path: path == junction)
+
+        items = SourceReader().read(Builder.source(library))
+
+        assert "instructions/leak" not in [item.selector for item in items], (
+            f"Expected the junction skipped, got {items!r}"
+        )
+
+    def test_nested_walk_skips_other_kind_folders(self, library: Path) -> None:
+        """Never read another kind's folder nested under instructions."""
+        (library / "instructions/agents").mkdir()
+        (library / "instructions/agents/inner.agent.md").write_text(
+            "---\ndescription: Inner\n---\nBody", encoding="utf-8"
+        )
+        layout = {kind: kind.value for kind in Kind}
+        layout[Kind.AGENT] = "instructions/agents"
+        source = replace(Builder.source(library), layout=layout)
+
+        items = SourceReader().read(source)
+
+        assert [item.selector for item in items] == [
+            "agents/inner",
+            "instructions/global",
+            "instructions/scoped",
+            "prompts/ask",
+            "skills/sample",
+        ], f"Expected no agent files as instructions, got {items!r}"
+
+    def test_root_instruction_layout_stays_flat(self, tmp_path: Path) -> None:
+        """A library-root instructions layout does not read skills or agents."""
+        (tmp_path / "rule.md").write_text("Rule", encoding="utf-8")
+        package = tmp_path / "skills/sample"
+        package.mkdir(parents=True)
+        (package / "SKILL.md").write_text(
+            "---\nname: sample\ndescription: Sample\n---\nBody", encoding="utf-8"
+        )
+        layout = {kind: kind.value for kind in Kind}
+        layout[Kind.INSTRUCTION] = "."
+        source = replace(Builder.source(tmp_path), layout=layout)
+
+        items = SourceReader().read(source)
+
+        assert [item.selector for item in items] == [
+            "instructions/rule",
+            "skills/sample",
+        ], f"Expected a flat root read, got {items!r}"
+
+    @pytest.mark.parametrize("value", ["[1, '*.py']", "{a: b}", "7"])
+    def test_non_text_paths_mark_the_item(self, library: Path, value: str) -> None:
+        """Every paths entry must be a glob."""
+        (library / "instructions/odd.md").write_text(
+            f"---\npaths: {value}\n---\nBody", encoding="utf-8"
+        )
+
+        assert_item_error(
+            SourceReader().read(Builder.source(library)), "paths must be a glob"
+        )
+
+    def test_instruction_with_apply_to_and_paths_marks_the_item(
+        self, library: Path
+    ) -> None:
+        """An instruction scoped two ways is ambiguous."""
+        (library / "instructions/both.md").write_text(
+            "---\napplyTo: '*.py'\npaths: ['*.js']\n---\nBody", encoding="utf-8"
+        )
+
+        assert_item_error(
+            SourceReader().read(Builder.source(library)), "applyTo or paths"
+        )
+
     def test_excludes_packages_documents_and_nested_assets(self, library: Path) -> None:
         """Apply exclusions to top-level entries and nested package directories."""
         (library / "skills/sample/.hidden").mkdir()

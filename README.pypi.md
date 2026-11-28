@@ -98,7 +98,7 @@ The layout matches GitHub Copilot's file conventions, so an existing Copilot lib
 ```text
 my-agent-library/
 ├── skills/<name>/SKILL.md            # plus any supporting files
-├── instructions/<name>.instructions.md
+├── instructions/<name>.instructions.md  # subfolders allowed; names stay flat
 ├── agents/<name>.agent.md
 ├── prompts/<name>.prompt.md
 ├── mcp/<name>.json                   # one MCP server definition per file
@@ -115,7 +115,7 @@ A library can also live in a Git repository, public or private. Name it instead 
 
 See [remote sources](https://github.com/mikejhill/skillsinc/blob/main/docs/guides/configuration.md#remote-sources).
 
-`INTENT.md`, `*.intent.md`, and hidden files are never distributed. A plugin's `skills/`, `agents/`, `commands/`, and `.mcp.json` are synced as skills, agents, prompts, and MCP servers; everything else in it (hooks, scripts, LSP servers) is reported as a loss. See [decision 0005](https://github.com/mikejhill/skillsinc/blob/main/docs/decisions/0005-plugins-expand-into-kinds.md).
+Instructions are scoped with Copilot's `applyTo` or Claude Code's `paths`; SkillSinc converts either for each harness. `INTENT.md`, `*.intent.md`, and hidden files are never distributed. A plugin's `skills/`, `agents/`, `commands/`, and `.mcp.json` are synced as skills, agents, prompts, and MCP servers; everything else in it (hooks, scripts, LSP servers) is reported as a loss. See [decision 0005](https://github.com/mikejhill/skillsinc/blob/main/docs/decisions/0005-plugins-expand-into-kinds.md).
 
 ## What each harness receives
 

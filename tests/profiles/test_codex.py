@@ -21,6 +21,11 @@ class TestCodexProfile:
             ({"applyTo": "**"}, "Body.", 0),
             ({}, "Body.", 1),
             (
+                {"paths": ["*.py"]},
+                "Applies when working with files matching `*.py`.\n\nBody.",
+                1,
+            ),
+            (
                 {"applyTo": ["*.py", "*.js"], "extra": True},
                 "Applies when working with files matching `*.py`, `*.js`.\n\nBody.",
                 2,

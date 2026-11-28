@@ -7,7 +7,7 @@ from tests.conftest import Builder
 
 from skillsinc.models import Asset, Frontmatter, Kind
 from skillsinc.paths import Environment
-from skillsinc.profiles.base import Profile
+from skillsinc.profiles.base import Profile, expand_braces
 from skillsinc.profiles.shared import AgentsProfile, GenericProfile
 
 
@@ -85,6 +85,11 @@ class TestProfile:
             ({"applyTo": ""}, None),
             ({"applyTo": ["**", "**/*", "*"]}, None),
             ({"applyTo": " *.py, ,*.js "}, ["*.py", "*.js"]),
+            ({"paths": ["src/*.{ts,tsx}", "*.py"]}, ["src/*.{ts,tsx}", "*.py"]),
+            ({"paths": "src/*.{ts,tsx}"}, ["src/*.{ts,tsx}"]),
+            ({"paths": ["**"]}, None),
+            ({"paths": None}, None),
+            ({"applyTo": None, "paths": ["*.py"]}, None),
         ],
     )
     def test_normalizes_apply_to(
@@ -94,6 +99,34 @@ class TestProfile:
         result = Profile.apply_to(header)
 
         assert result == expected, f"Expected globs {expected!r}, got {result!r}"
+
+    @pytest.mark.parametrize(
+        ("glob", "expected"),
+        [
+            ("*.py", ["*.py"]),
+            ("src/*.{ts,tsx}", ["src/*.ts", "src/*.tsx"]),
+            ("{a,b}/{c,d}", ["a/c", "a/d", "b/c", "b/d"]),
+            ("x.{a,{b,c}}", ["x.a", "x.b", "x.c"]),
+            ("{only}.md", ["{only}.md"]),
+            ("{open,", ["{open,"]),
+            ("a[,]b", ["a[,]b"]),
+            ("x[{,}]y.{a,b}", ["x[{,}]y.a", "x[{,}]y.b"]),
+            ("a[b{c,d}", ["a[bc", "a[bd"]),
+        ],
+    )
+    def test_expands_braces(self, glob: str, expected: list[str]) -> None:
+        """Expand brace alternatives the way Claude Code reads them."""
+        result = expand_braces(glob)
+
+        assert result == expected, f"Expected {expected!r}, got {result!r}"
+
+    def test_expansion_past_the_limit_is_left_as_written(self) -> None:
+        """Stop expanding once a glob exceeds the pattern budget."""
+        glob = "{a,b}" * 4
+
+        assert expand_braces(glob, limit=8) == [glob], "Expected no expansion"
+        assert expand_braces(glob, limit=2) == [glob], "Expected no nested expansion"
+        assert len(expand_braces(glob, limit=16)) == 16, "Expected 16 patterns"
 
     def test_body_without_variables_has_no_losses(self) -> None:
         """Plain prompt bodies require no variable conversion warning."""

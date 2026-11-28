@@ -25,7 +25,7 @@ from skillsinc.paths import Environment
 from skillsinc.profiles.base import SERVER_OPTIONS, Profile
 
 INSTRUCTION_POLICY: Final = LossPolicy(
-    carried=frozenset({"applyTo"}), ignored=frozenset({"name", "description"})
+    carried=frozenset({"applyTo", "paths"}), ignored=frozenset({"name", "description"})
 )
 AGENT_POLICY: Final = LossPolicy(carried=frozenset({"name", "description"}))
 AGENT_NAME_INVALID: Final = re.compile(r"[^a-z0-9]")
@@ -97,7 +97,7 @@ class CodexProfile(Profile):
         losses = INSTRUCTION_POLICY.losses(frontmatter)
         body = item.document.body.strip()
         globs = self.apply_to(frontmatter)
-        if "applyTo" not in frontmatter:
+        if not self.has_scope(frontmatter):
             losses.append(
                 "has no applyTo, so Codex loads it in every session"
                 " rather than on demand"
@@ -105,7 +105,9 @@ class CodexProfile(Profile):
         if globs is not None:
             scope = ", ".join(f"`{glob}`" for glob in globs)
             body = f"Applies when working with files matching {scope}.\n\n{body}"
-            losses.append("applyTo becomes advisory text; Codex loads it every session")
+            losses.append(
+                "path scoping becomes advisory text; Codex loads it every session"
+            )
         # A project's AGENTS.md sits at its root, beside .codex
         agents = "AGENTS.md" if self.project is None else PROJECT_AGENTS
         return Rendering(blocks=(BlockOutput(agents, body),), losses=tuple(losses))

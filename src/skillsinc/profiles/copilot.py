@@ -70,7 +70,7 @@ class CopilotProfile(Profile):
     )
     support: ClassVar[Mapping[Kind, Support]] = {
         Kind.SKILL: Support.EXACT,
-        Kind.INSTRUCTION: Support.EXACT,
+        Kind.INSTRUCTION: Support.CONVERTED,
         Kind.AGENT: Support.EXACT,
         Kind.PROMPT: Support.UNSUPPORTED,
         Kind.MCP: Support.EXACT,
@@ -124,11 +124,11 @@ class CopilotProfile(Profile):
 
     def _instruction(self, item: Customization) -> Rendering:
         """Copy an instructions file, noting that Copilot CLI needs ``applyTo``."""
-        rendering = self.copy_file(item, f"instructions/{item.name}.instructions.md")
-        if "applyTo" in item.document.frontmatter:
-            return rendering
-        loss = "has no applyTo, which Copilot CLI needs to apply the file"
-        return Rendering(files=rendering.files, losses=(loss,))
+        return self.instruction(
+            item,
+            f"instructions/{item.name}.instructions.md",
+            "has no applyTo, which Copilot CLI needs to apply the file",
+        )
 
 
 class VSCodeProfile(Profile):
@@ -149,7 +149,7 @@ class VSCodeProfile(Profile):
     )
     support: ClassVar[Mapping[Kind, Support]] = {
         Kind.SKILL: Support.UNSUPPORTED,
-        Kind.INSTRUCTION: Support.EXACT,
+        Kind.INSTRUCTION: Support.CONVERTED,
         Kind.AGENT: Support.EXACT,
         Kind.PROMPT: Support.EXACT,
         Kind.MCP: Support.CONVERTED,
@@ -237,7 +237,7 @@ class VSCodeProfile(Profile):
         """Write ``item`` into the user ``prompts`` folder."""
         match item.kind:
             case Kind.INSTRUCTION:
-                return self.copy_file(item, f"{item.name}.instructions.md")
+                return self.instruction(item, f"{item.name}.instructions.md")
             case Kind.AGENT:
                 return self.agent(item, f"{item.name}.agent.md")
             case Kind.PROMPT:

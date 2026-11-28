@@ -15,7 +15,8 @@ Treat those integrations as unverified until a dated native check records them.
 
 - **exact**: the library file is copied byte for byte.
 - **converted**: frontmatter is rewritten for the harness; losses are reported per item.
-- Library files use the GitHub Copilot formats: `applyTo` on instructions, `tools`/`model` on agents, `${input:...}` variables in prompts.
+- Library files use the GitHub Copilot formats: `applyTo` on instructions, `tools`/`model` on agents, `${input:...}` variables in prompts. An instruction may instead be scoped the Claude Code way, with a `paths` list; setting both is an error on that item. `copilot` and `vscode` receive such a file with `paths` rewritten to a comma-separated `applyTo`, brace alternatives (`*.{ts,tsx}`) expanded into separate patterns, and any other pattern holding a comma (or expanding into more than 1,000 patterns) reported as a loss. A `paths` entry that is not text is an error on that item.
+- Instructions may sit in subfolders of `instructions/` (`instructions/python/setup.instructions.md`), as Claude Code allows for `rules/`. Folders only organize the library: the item is `instructions/setup` and every harness receives it under that flat name. One name in two folders, even differing only in letter case, is an error on that item. Folders matching an `exclude` pattern, hidden ones, links, junctions, and the folders of other kinds are skipped; when `layout.instructions` is the library root (`"."`), only the files at the root are read.
 - MCP servers are `mcp/<name>.json` files, each one server object in the `mcpServers` entry format (`type`, `command`, `args`, `env`, or `url`, `headers`). SkillSinc owns only its own keys inside a shared JSON file; see [decision 0002](../decisions/0002-mcp-server-entries.md). Three harness-neutral options are mapped per profile, never copied: `enabled` (`false` becomes `enabled = false` in Codex, and leaves the server out of harnesses with no per-server switch), and `startupTimeoutSec`/`toolTimeoutSec` (Codex `startup_timeout_sec`/`tool_timeout_sec`; a loss elsewhere). `profiles.<profile>` holds fields for one profile only, merged into its converted entry last and unchecked, for example `"profiles": {"codex": {"default_tools_approval_mode": "prompt"}}` ([decision 0010](../decisions/0010-mcp-server-options.md)).
 - Resources are `resources/<name>.md` reference files, copied byte for byte and never parsed; see [decision 0003](../decisions/0003-resources-and-claude-imports.md).
 - Hooks are `hooks/<name>.json` files in the [Copilot CLI hook format](https://docs.github.com/en/copilot/reference/hooks-reference): `{"version": 1, "hooks": {"<event>": [<hook>, ...]}}`. Event names may be camelCase (`preToolUse`, Copilot's payload) or PascalCase (`PreToolUse`, the Claude-compatible payload); see [decision 0006](../decisions/0006-hooks.md).
@@ -56,7 +57,7 @@ Default path `$CLAUDE_CONFIG_DIR` or `~/.claude`. Reference: [Claude Code memory
 | Kind         | Output                               | Conversion                                                        |
 | ------------ | ------------------------------------ | ----------------------------------------------------------------- |
 | skills       | `skills/<name>/`                     | exact                                                             |
-| instructions | `rules/<name>.md`                    | `applyTo` → `paths`; `**` → no `paths` (always loaded)            |
+| instructions | `rules/<name>.md`                    | `applyTo` or `paths` → `paths`; `**` → no `paths` (always loaded) |
 | agents       | `agents/<name>.md`                   | keeps `name`, `description`, Claude `tools`/`model`               |
 | prompts      | `commands/<name>.md`                 | keeps `description`, `argument-hint`                              |
 | resources    | `resources/<name>.md`                | exact, plus `@resources/<name>.md` in `CLAUDE.md`                 |
@@ -85,15 +86,15 @@ Verified 2026-10-21 on Windows with Claude Code 2.1.288 and the library above:
 
 Default path `$COPILOT_HOME` or `~/.copilot`. Reference: [Copilot CLI custom instructions](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions). Copilot CLI also reads skills from `~/.agents/skills`, so skills an `agents` destination receives are skipped here ([decision 0009](../decisions/0009-one-copy-per-harness.md)).
 
-| Kind         | Output                                  | Conversion |
-| ------------ | --------------------------------------- | ---------- |
-| skills       | `skills/<name>/`                        | exact      |
-| instructions | `instructions/<name>.instructions.md`   | exact      |
-| agents       | `agents/<name>.agent.md`                | exact      |
-| prompts      | unsupported                             | —          |
-| mcp          | `mcp-config.json` → `mcpServers.<name>` | exact      |
-| resources    | `resources/<name>.md`                   | exact      |
-| hooks        | `hooks/<name>.json`                     | exact      |
+| Kind         | Output                                  | Conversion                 |
+| ------------ | --------------------------------------- | -------------------------- |
+| skills       | `skills/<name>/`                        | exact                      |
+| instructions | `instructions/<name>.instructions.md`   | exact; `paths` → `applyTo` |
+| agents       | `agents/<name>.agent.md`                | exact                      |
+| prompts      | unsupported                             | —                          |
+| mcp          | `mcp-config.json` → `mcpServers.<name>` | exact                      |
+| resources    | `resources/<name>.md`                   | exact                      |
+| hooks        | `hooks/<name>.json`                     | exact                      |
 
 Loss: an instructions file without `applyTo`, which Copilot CLI never applies.
 
@@ -105,7 +106,7 @@ Verified 2026-10-21 on Windows with Copilot CLI 1.0.101 and a real library (22 s
 
 ## vscode
 
-Default path: the VS Code user `prompts` folder (`%APPDATA%\Code\User\prompts`, `~/Library/Application Support/Code/User/prompts`, or `$XDG_CONFIG_HOME/Code/User/prompts`). Instructions, agents, and prompts are copied exactly with their `.instructions.md`, `.agent.md`, and `.prompt.md` suffixes. VS Code reads skills from `~/.copilot/skills`, `~/.claude/skills`, and `~/.agents/skills`, unless `chat.agentSkillsLocations` in its user `settings.json` (or, in a project, `.vscode/settings.json`) sets that folder's default key to `false` (`~/.claude/skills` at the user level, `.claude/skills` or `.github/skills` in a project; VS Code matches keys literally, and so does SkillSinc); SkillSinc reads that setting, so a folder turned off there no longer produces a duplicate-skill warning. VS Code also reads instructions and agents from `~/.copilot/instructions` and `~/.copilot/agents`. Instructions and agents a `copilot` destination receives are skipped here, so VS Code lists each once ([decision 0009](../decisions/0009-one-copy-per-harness.md)). MCP servers go into `servers` in `User/mcp.json`, beside the prompts folder ([decision 0007](../decisions/0007-files-beside-the-root.md)), converted as for `claude`: an explicit `type`, and losses for fields other than `type`, `command`, `args`, `env`, `url`, `headers` (VS Code's own `cwd`, `envFile`, and `inputs` references are not carried). Other servers and keys, such as `inputs`, are kept. VS Code allows comments and trailing commas in this file, and SkillSinc keeps them: each change splices only the affected server's text, matching its siblings' indentation, and is parsed back before it is written ([decision 0008](../decisions/0008-jsonc-edits-in-place.md)). A comment inside a server SkillSinc owns is lost when that server changes. Unterminated comments, duplicate keys, or a `servers` that is not an object block the destination. `mcp.json` must not be a link. Hooks are not written: VS Code reads user hooks from the Copilot CLI and Claude Code locations, so route hooks to a `copilot` or `claude` destination.
+Default path: the VS Code user `prompts` folder (`%APPDATA%\Code\User\prompts`, `~/Library/Application Support/Code/User/prompts`, or `$XDG_CONFIG_HOME/Code/User/prompts`). Instructions, agents, and prompts are copied exactly with their `.instructions.md`, `.agent.md`, and `.prompt.md` suffixes (an instruction scoped with `paths` gets `applyTo`, as for `copilot`). VS Code reads skills from `~/.copilot/skills`, `~/.claude/skills`, and `~/.agents/skills`, unless `chat.agentSkillsLocations` in its user `settings.json` (or, in a project, `.vscode/settings.json`) sets that folder's default key to `false` (`~/.claude/skills` at the user level, `.claude/skills` or `.github/skills` in a project; VS Code matches keys literally, and so does SkillSinc); SkillSinc reads that setting, so a folder turned off there no longer produces a duplicate-skill warning. VS Code also reads instructions and agents from `~/.copilot/instructions` and `~/.copilot/agents`. Instructions and agents a `copilot` destination receives are skipped here, so VS Code lists each once ([decision 0009](../decisions/0009-one-copy-per-harness.md)). MCP servers go into `servers` in `User/mcp.json`, beside the prompts folder ([decision 0007](../decisions/0007-files-beside-the-root.md)), converted as for `claude`: an explicit `type`, and losses for fields other than `type`, `command`, `args`, `env`, `url`, `headers` (VS Code's own `cwd`, `envFile`, and `inputs` references are not carried). Other servers and keys, such as `inputs`, are kept. VS Code allows comments and trailing commas in this file, and SkillSinc keeps them: each change splices only the affected server's text, matching its siblings' indentation, and is parsed back before it is written ([decision 0008](../decisions/0008-jsonc-edits-in-place.md)). A comment inside a server SkillSinc owns is lost when that server changes. Unterminated comments, duplicate keys, or a `servers` that is not an object block the destination. `mcp.json` must not be a link. Hooks are not written: VS Code reads user hooks from the Copilot CLI and Claude Code locations, so route hooks to a `copilot` or `claude` destination.
 
 Checked 2026-10-21 on Windows with VS Code 1.142.0 at the file level only: `User/prompts` held just the prompt, because instructions and agents came from `~/.copilot`. Discovery inside VS Code has not been confirmed yet.
 
@@ -113,7 +114,7 @@ Checked 2026-10-21 on Windows with VS Code 1.142.0 at the file level only: `User
 
 Default path `$CODEX_HOME` or `~/.codex`. Instructions are combined, in name order, into a managed block in `AGENTS.md`; the rest of the file is preserved. Codex reads user skills from `~/.agents/skills` ([Codex skills](https://developers.openai.com/codex/skills)), so route skills to an `agents` destination.
 
-Losses: `applyTo` globs become an advisory sentence; files without `applyTo` become always-on.
+Losses: `applyTo` or `paths` globs become an advisory sentence; files without either become always-on.
 
 | Kind         | Output                                 | Conversion |
 | ------------ | -------------------------------------- | ---------- |

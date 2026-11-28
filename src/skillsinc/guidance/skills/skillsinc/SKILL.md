@@ -22,8 +22,9 @@ editing. If it is not versioned, report that gap. Do not initialize a repository
 contact a remote, or migrate existing content without authorization.
 
 - Put skills in `skills/<name>/SKILL.md`, with `name` and `description` frontmatter.
-- Put shared instructions in `instructions/<name>.instructions.md`. Use
-  `applyTo: "**"` when they apply to all tasks.
+- Put shared instructions in `instructions/<name>.instructions.md` (subfolders
+  are allowed; names must stay unique). Use `applyTo: "**"` when they apply to
+  all tasks; Claude Code's `paths` list also works, but not both.
 - Put requested agents in `agents/<name>.agent.md` and prompts in
   `prompts/<name>.prompt.md`.
 - Edit canonical sources, including this skill and its companion instruction.

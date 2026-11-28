@@ -26,7 +26,7 @@ from skillsinc.profiles.hooks import ClaudeHooks
 CLAUDE_JSON: Final = ".claude.json"
 PROJECT_MCP: Final = "../.mcp.json"
 INSTRUCTION_POLICY: Final = LossPolicy(
-    carried=frozenset({"applyTo"}), ignored=frozenset({"name", "description"})
+    carried=frozenset({"applyTo", "paths"}), ignored=frozenset({"name", "description"})
 )
 # Subagent fields no other harness's agent format defines, copied as written
 AGENT_NATIVE: Final = frozenset(
@@ -115,11 +115,14 @@ class ClaudeProfile(Profile):
     # Conversions
 
     def _rule(self, item: Customization) -> Rendering:
-        """Convert an instructions file into ``rules/<name>.md`` with ``paths``."""
+        """Convert an instructions file into ``rules/<name>.md`` with ``paths``.
+
+        A library file may already be scoped the Claude way, with ``paths``.
+        """
         source = item.document.frontmatter
         losses = INSTRUCTION_POLICY.losses(source)
         globs = self.apply_to(source)
-        if "applyTo" not in source:
+        if not self.has_scope(source):
             losses.append(
                 "has no applyTo, so Claude loads it in every session"
                 " rather than on demand"
