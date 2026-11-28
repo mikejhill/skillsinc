@@ -86,15 +86,15 @@ Verified 2026-10-21 on Windows with Claude Code 2.1.288 and the library above:
 
 Default path `$COPILOT_HOME` or `~/.copilot`. Reference: [Copilot CLI custom instructions](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions). Copilot CLI also reads skills from `~/.agents/skills`, so skills an `agents` destination receives are skipped here ([decision 0009](../decisions/0009-one-copy-per-harness.md)).
 
-| Kind         | Output                                  | Conversion |
-| ------------ | --------------------------------------- | ---------- |
-| skills       | `skills/<name>/`                        | exact      |
+| Kind         | Output                                  | Conversion                 |
+| ------------ | --------------------------------------- | -------------------------- |
+| skills       | `skills/<name>/`                        | exact                      |
 | instructions | `instructions/<name>.instructions.md`   | exact; `paths` → `applyTo` |
-| agents       | `agents/<name>.agent.md`                | exact      |
-| prompts      | unsupported                             | —          |
-| mcp          | `mcp-config.json` → `mcpServers.<name>` | exact      |
-| resources    | `resources/<name>.md`                   | exact      |
-| hooks        | `hooks/<name>.json`                     | exact      |
+| agents       | `agents/<name>.agent.md`                | exact                      |
+| prompts      | unsupported                             | —                          |
+| mcp          | `mcp-config.json` → `mcpServers.<name>` | exact                      |
+| resources    | `resources/<name>.md`                   | exact                      |
+| hooks        | `hooks/<name>.json`                     | exact                      |
 
 Loss: an instructions file without `applyTo`, which Copilot CLI never applies.
 
