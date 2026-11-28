@@ -15,7 +15,8 @@ Treat those integrations as unverified until a dated native check records them.
 
 - **exact**: the library file is copied byte for byte.
 - **converted**: frontmatter is rewritten for the harness; losses are reported per item.
-- Library files use the GitHub Copilot formats: `applyTo` on instructions, `tools`/`model` on agents, `${input:...}` variables in prompts.
+- Library files use the GitHub Copilot formats: `applyTo` on instructions, `tools`/`model` on agents, `${input:...}` variables in prompts. An instruction may instead be scoped the Claude Code way, with a `paths` list; setting both is an error on that item. `copilot` and `vscode` receive such a file with `paths` rewritten to a comma-separated `applyTo`, brace alternatives (`*.{ts,tsx}`) expanded into separate patterns, and any other pattern holding a comma reported as a loss.
+- Instructions may sit in subfolders of `instructions/` (`instructions/python/setup.instructions.md`), as Claude Code allows for `rules/`. Folders only organize the library: the item is `instructions/setup` and every harness receives it under that flat name. One name in two folders is an error on that item. Folders matching an `exclude` pattern, including hidden ones, are skipped.
 - MCP servers are `mcp/<name>.json` files, each one server object in the `mcpServers` entry format (`type`, `command`, `args`, `env`, or `url`, `headers`). SkillSinc owns only its own keys inside a shared JSON file; see [decision 0002](../decisions/0002-mcp-server-entries.md). Three harness-neutral options are mapped per profile, never copied: `enabled` (`false` becomes `enabled = false` in Codex, and leaves the server out of harnesses with no per-server switch), and `startupTimeoutSec`/`toolTimeoutSec` (Codex `startup_timeout_sec`/`tool_timeout_sec`; a loss elsewhere). `profiles.<profile>` holds fields for one profile only, merged into its converted entry last and unchecked, for example `"profiles": {"codex": {"default_tools_approval_mode": "prompt"}}` ([decision 0010](../decisions/0010-mcp-server-options.md)).
 - Resources are `resources/<name>.md` reference files, copied byte for byte and never parsed; see [decision 0003](../decisions/0003-resources-and-claude-imports.md).
 - Hooks are `hooks/<name>.json` files in the [Copilot CLI hook format](https://docs.github.com/en/copilot/reference/hooks-reference): `{"version": 1, "hooks": {"<event>": [<hook>, ...]}}`. Event names may be camelCase (`preToolUse`, Copilot's payload) or PascalCase (`PreToolUse`, the Claude-compatible payload); see [decision 0006](../decisions/0006-hooks.md).
@@ -56,7 +57,7 @@ Default path `$CLAUDE_CONFIG_DIR` or `~/.claude`. Reference: [Claude Code memory
 | Kind         | Output                               | Conversion                                                        |
 | ------------ | ------------------------------------ | ----------------------------------------------------------------- |
 | skills       | `skills/<name>/`                     | exact                                                             |
-| instructions | `rules/<name>.md`                    | `applyTo` → `paths`; `**` → no `paths` (always loaded)            |
+| instructions | `rules/<name>.md`                    | `applyTo` or `paths` → `paths`; `**` → no `paths` (always loaded) |
 | agents       | `agents/<name>.md`                   | keeps `name`, `description`, Claude `tools`/`model`               |
 | prompts      | `commands/<name>.md`                 | keeps `description`, `argument-hint`                              |
 | resources    | `resources/<name>.md`                | exact, plus `@resources/<name>.md` in `CLAUDE.md`                 |
@@ -113,7 +114,7 @@ Checked 2026-10-21 on Windows with VS Code 1.142.0 at the file level only: `User
 
 Default path `$CODEX_HOME` or `~/.codex`. Instructions are combined, in name order, into a managed block in `AGENTS.md`; the rest of the file is preserved. Codex reads user skills from `~/.agents/skills` ([Codex skills](https://developers.openai.com/codex/skills)), so route skills to an `agents` destination.
 
-Losses: `applyTo` globs become an advisory sentence; files without `applyTo` become always-on.
+Losses: `applyTo` or `paths` globs become an advisory sentence; files without either become always-on.
 
 | Kind         | Output                                 | Conversion |
 | ------------ | -------------------------------------- | ---------- |

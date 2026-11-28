@@ -29,6 +29,8 @@ class TestClaudeProfile:
             ({"applyTo": "**"}, {}, ()),
             ({}, {}, ("has no applyTo",)),
             ({"applyTo": "*", "unknown": 1}, {}, ("drops frontmatter: unknown",)),
+            ({"paths": ["src/*.{ts,tsx}"]}, {"paths": ["src/*.{ts,tsx}"]}, ()),
+            ({"paths": ["**"], "name": "Rule"}, {}, ()),
         ],
     )
     def test_rule_globs_and_losses(

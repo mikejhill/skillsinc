@@ -212,26 +212,60 @@ class SourceReader:
     def _documents(
         self, source: SourceConfig, kind: Kind, directory: Path
     ) -> list[Customization]:
-        """Read single-file customizations (``<name><suffix>`` or ``<name>.md``)."""
+        """Read single-file customizations (``<name><suffix>`` or ``<name>.md``).
+
+        Instructions may be grouped in subfolders, as Claude Code allows for
+        rules; the folders only organize files, so names stay flat and two
+        files with one name in different folders are an error.
+        """
         items: dict[str, Customization] = {}
-        for path in sorted(directory.iterdir()):
+        if kind is Kind.INSTRUCTION:
+            paths = self._nested_files(source, directory)
+        else:
+            paths = sorted(directory.iterdir())
+        for path in paths:
             if not path.is_file() or self._excluded(source, path.name):
                 continue
             stem = self._stem(path.name, SUFFIXES[kind])
             if stem is None:
                 continue
             if stem in items:
-                error = SourceError(f"two {kind} files define '{stem}' in {directory}")
+                error = SourceError(
+                    f"two {kind} files define '{stem}' in {directory}: {path}"
+                )
                 items[stem] = self._unreadable(source, kind, stem, path.name, error)
                 continue
             try:
                 name = self._name(stem, path)
                 document = self._parse(path)
+                if kind is Kind.INSTRUCTION:
+                    self._check_scope(document.frontmatter, path)
             except (SourceError, FrontmatterError) as err:
                 items[stem] = self._unreadable(source, kind, stem, path.name, err)
                 continue
             items[name] = Customization(kind, name, source.name, document, path.name)
         return list(items.values())
+
+    def _nested_files(self, source: SourceConfig, directory: Path) -> list[Path]:
+        """Return the files under ``directory``, skipping excluded folders."""
+        paths: list[Path] = []
+        for root, directories, files in os.walk(directory, onerror=self._walk_error):
+            directories[:] = sorted(
+                name for name in directories if not self._excluded(source, name)
+            )
+            paths.extend(Path(root) / name for name in sorted(files))
+        return paths
+
+    @staticmethod
+    def _check_scope(frontmatter: Frontmatter, path: Path) -> None:
+        """Refuse an instruction scoped both the Copilot and the Claude way.
+
+        Raises:
+            SourceError: If it sets both ``applyTo`` and ``paths``.
+        """
+        if "applyTo" in frontmatter and "paths" in frontmatter:
+            msg = f"{path}: set applyTo or paths, not both"
+            raise SourceError(msg)
 
     def _json_items(
         self,

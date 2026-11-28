@@ -122,6 +122,61 @@ class TestSourceReader:
 
         assert_item_error(SourceReader().read(Builder.source(library)), message)
 
+    def test_instructions_in_subfolders_keep_flat_names(self, library: Path) -> None:
+        """Read instructions from nested folders, skipping excluded folders."""
+        (library / "instructions/python/tools").mkdir(parents=True)
+        (library / "instructions/python/tools/uv.instructions.md").write_text(
+            "Use uv.", encoding="utf-8"
+        )
+        (library / "instructions/.drafts").mkdir()
+        (library / "instructions/.drafts/draft.md").write_text(
+            "Draft", encoding="utf-8"
+        )
+        (library / "agents/nested").mkdir()
+        (library / "agents/nested/other.agent.md").write_text(
+            "---\ndescription: Other\n---\nBody", encoding="utf-8"
+        )
+        source = replace(Builder.source(library), exclude=(".*",))
+
+        items = SourceReader().read(source)
+
+        assert [item.selector for item in items] == [
+            "agents/reviewer",
+            "instructions/global",
+            "instructions/scoped",
+            "instructions/uv",
+            "prompts/ask",
+            "skills/sample",
+        ], f"Expected nested instruction only, got {items!r}"
+        assert items[3].file_name == "uv.instructions.md", (
+            f"Expected the file name without folders, got {items[3]!r}"
+        )
+
+    def test_same_instruction_name_in_two_folders_marks_the_item(
+        self, library: Path
+    ) -> None:
+        """Flat names make one name in two folders ambiguous."""
+        (library / "instructions/python").mkdir()
+        (library / "instructions/python/global.md").write_text(
+            "Other", encoding="utf-8"
+        )
+
+        assert_item_error(
+            SourceReader().read(Builder.source(library)), "two instructions"
+        )
+
+    def test_instruction_with_apply_to_and_paths_marks_the_item(
+        self, library: Path
+    ) -> None:
+        """An instruction scoped two ways is ambiguous."""
+        (library / "instructions/both.md").write_text(
+            "---\napplyTo: '*.py'\npaths: ['*.js']\n---\nBody", encoding="utf-8"
+        )
+
+        assert_item_error(
+            SourceReader().read(Builder.source(library)), "applyTo or paths"
+        )
+
     def test_excludes_packages_documents_and_nested_assets(self, library: Path) -> None:
         """Apply exclusions to top-level entries and nested package directories."""
         (library / "skills/sample/.hidden").mkdir()

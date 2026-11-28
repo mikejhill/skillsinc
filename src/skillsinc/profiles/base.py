@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
@@ -26,6 +27,8 @@ from skillsinc.paths import Environment
 
 VSCODE_VARIABLE: Final = re.compile(r"\$\{[A-Za-z]+(?::[^}]*)?\}")
 GLOBAL_GLOBS: Final = frozenset({"**", "**/*", "*"})
+# Claude Code's name for an instruction's scope; the library's own is applyTo
+SCOPE_ALIAS: Final = "paths"
 CLAUDE_ARGUMENTS: Final = re.compile(r"\$(?:ARGUMENTS\b|\d)")
 CLAUDE_SHELL: Final = re.compile(r"!`[^`]*`")
 PLUGIN_AGENT_POLICY: Final = LossPolicy(carried=frozenset({"name", "description"}))
@@ -40,6 +43,37 @@ SERVER_OPTIONS: Final = frozenset(
 SERVER_TIMEOUTS: Final = ("startupTimeoutSec", "toolTimeoutSec")
 LOCAL_TYPES: Final = frozenset({"stdio", "local"})
 REMOTE_TYPES: Final = frozenset({"http", "sse"})
+
+
+def expand_braces(glob: str) -> list[str]:
+    """Expand ``{a,b}`` alternatives in ``glob``, as Claude Code does.
+
+    An unmatched brace, or one with no comma, is left as written.
+    """
+    depth = 0
+    start = -1
+    commas: list[int] = []
+    for index, char in enumerate(glob):
+        if char == "{":
+            if depth == 0:
+                start = index
+                commas = []
+            depth += 1
+        elif char == "}" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                if not commas:
+                    continue
+                head, tail = glob[:start], glob[index + 1 :]
+                bounds = [start, *commas, index]
+                return [
+                    expanded
+                    for left, right in itertools.pairwise(bounds)
+                    for expanded in expand_braces(head + glob[left + 1 : right] + tail)
+                ]
+        elif char == "," and depth == 1:
+            commas.append(index)
+    return [glob]
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,15 +222,72 @@ class Profile(ABC):
 
     @staticmethod
     def apply_to(frontmatter: Frontmatter) -> list[str] | None:
-        """Return the ``applyTo`` globs, or None when the item applies everywhere."""
-        value = frontmatter.get("applyTo")
-        if value is None:
-            return None
-        raw = value if isinstance(value, list) else str(value).split(",")
+        """Return an instruction's globs, or None when it applies everywhere.
+
+        The scope is Copilot's ``applyTo`` (a comma-separated string or a
+        list) or Claude Code's ``paths`` (a list; a string is one pattern,
+        since Claude patterns may hold commas inside braces).
+        """
+        if "applyTo" in frontmatter:
+            value = frontmatter["applyTo"]
+            if value is None:
+                return None
+            raw = value if isinstance(value, list) else str(value).split(",")
+        else:
+            value = frontmatter.get("paths")
+            if value is None:
+                return None
+            raw = value if isinstance(value, list) else [value]
         globs = [str(glob).strip() for glob in raw if str(glob).strip()]
         if not globs or set(globs) <= GLOBAL_GLOBS:
             return None
         return globs
+
+    @staticmethod
+    def has_scope(frontmatter: Frontmatter) -> bool:
+        """Return True if an instruction sets ``applyTo`` or ``paths``."""
+        return "applyTo" in frontmatter or SCOPE_ALIAS in frontmatter
+
+    def instruction(
+        self, item: Customization, path: str, unscoped: str | None = None
+    ) -> Rendering:
+        """Copy an instructions file, turning Claude's ``paths`` into ``applyTo``.
+
+        Copilot and VS Code read only ``applyTo``, a comma-separated string, so
+        a library file scoped the Claude way is rewritten; other files are
+        copied byte for byte. A pattern holding a comma cannot be expressed
+        in ``applyTo``, so brace alternatives (``*.{ts,tsx}``) are expanded
+        into separate patterns first; any other comma is reported as a loss.
+        ``unscoped`` is the loss to report when the result has no ``applyTo``.
+        """
+        source = item.document.frontmatter
+        if SCOPE_ALIAS not in source or "applyTo" in source:
+            copied = self.copy_file(item, path)
+            if unscoped is None or "applyTo" in source:
+                return copied
+            return Rendering(files=copied.files, losses=(unscoped,))
+        globs = [
+            expanded
+            for glob in self.apply_to(source) or ["**"]
+            for expanded in expand_braces(glob)
+        ]
+        kept = [glob for glob in globs if "," not in glob]
+        losses = [
+            f"drops paths pattern {glob!r}: applyTo cannot hold a comma"
+            for glob in globs
+            if "," in glob
+        ]
+        frontmatter: dict[str, FrontmatterValue] = {
+            ("applyTo" if key == SCOPE_ALIAS else key): (
+                ",".join(kept) if key == SCOPE_ALIAS else value
+            )
+            for key, value in source.items()
+        }
+        if not kept:
+            del frontmatter["applyTo"]
+            if unscoped is not None:
+                losses.append(unscoped)
+        return self.rewrite(item, path, frontmatter, losses)
 
     @staticmethod
     def variable_losses(body: str) -> list[str]:

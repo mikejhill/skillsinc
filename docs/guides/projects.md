@@ -37,6 +37,8 @@ Project folders by profile:
 | `agents`  | `.agents/` | skills only                                                       |
 | `generic` | none       | needs `path`                                                      |
 
+Claude Code 2.1.277 and later also reads a project's root `AGENTS.md` when the project has no `CLAUDE.md`, depending on its "Project instructions" setting. A project with both `claude` and `codex` destinations, and no `CLAUDE.md`, can then give Claude the instructions twice: once as rules and once from the Codex block. Add a `CLAUDE.md` or change that setting if that matters to you; SkillSinc does not change it.
+
 A destination with an explicit `path` goes where you say, relative to the project root. Two configurations never share manifests, so the user `claude` destination and a project `claude` destination are independent, as are two projects.
 
 The project root is the directory holding `.config/`. A file elsewhere becomes a project configuration with a top-level `"project"` key naming the root relative to the file, for example `"project": ".."` in `tools/skillsinc.json`.
