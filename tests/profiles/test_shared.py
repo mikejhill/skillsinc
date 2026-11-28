@@ -125,6 +125,7 @@ class TestProfile:
         glob = "{a,b}" * 4
 
         assert expand_braces(glob, limit=8) == [glob], "Expected no expansion"
+        assert expand_braces(glob, limit=2) == [glob], "Expected no nested expansion"
         assert len(expand_braces(glob, limit=16)) == 16, "Expected 16 patterns"
 
     def test_body_without_variables_has_no_losses(self) -> None:
