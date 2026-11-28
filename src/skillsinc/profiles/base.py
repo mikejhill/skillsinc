@@ -29,6 +29,8 @@ VSCODE_VARIABLE: Final = re.compile(r"\$\{[A-Za-z]+(?::[^}]*)?\}")
 GLOBAL_GLOBS: Final = frozenset({"**", "**/*", "*"})
 # Claude Code's name for an instruction's scope; the library's own is applyTo
 SCOPE_ALIAS: Final = "paths"
+# Claude Code's budget of expanded patterns per rule
+EXPANSION_LIMIT: Final = 1000
 CLAUDE_ARGUMENTS: Final = re.compile(r"\$(?:ARGUMENTS\b|\d)")
 CLAUDE_SHELL: Final = re.compile(r"!`[^`]*`")
 PLUGIN_AGENT_POLICY: Final = LossPolicy(carried=frozenset({"name", "description"}))
@@ -45,35 +47,57 @@ LOCAL_TYPES: Final = frozenset({"stdio", "local"})
 REMOTE_TYPES: Final = frozenset({"http", "sse"})
 
 
-def expand_braces(glob: str) -> list[str]:
+def expand_braces(glob: str, limit: int = EXPANSION_LIMIT) -> list[str]:
     """Expand ``{a,b}`` alternatives in ``glob``, as Claude Code does.
 
-    An unmatched brace, or one with no comma, is left as written.
+    Braces and commas inside a ``[...]`` character class are literal. An
+    unmatched brace, or one with no comma, is left as written, and so is a
+    glob that would expand into more than ``limit`` patterns.
     """
+    expanded = _expand(glob, limit)
+    return [glob] if expanded is None else expanded
+
+
+def _expand(glob: str, limit: int) -> list[str] | None:
+    """Expand the first brace group of ``glob`` recursively; None past ``limit``."""
+    group = _brace_group(glob)
+    if group is None:
+        return [glob]
+    head, tail = glob[: group[0]], glob[group[-1] + 1 :]
+    results: list[str] = []
+    for left, right in itertools.pairwise(group):
+        part = _expand(head + glob[left + 1 : right] + tail, limit)
+        if part is None:
+            return None
+        results.extend(part)
+        if len(results) > limit:
+            return None
+    return results
+
+
+def _brace_group(glob: str) -> list[int] | None:
+    """Return the first ``{a,b}`` group's brace and comma offsets, or None."""
     depth = 0
-    start = -1
-    commas: list[int] = []
-    for index, char in enumerate(glob):
+    bounds: list[int] = []
+    index = 0
+    while index < len(glob):
+        char = glob[index]
+        close = glob.find("]", index + 2) if char == "[" else -1
+        if close != -1:
+            index = close + 1
+            continue
         if char == "{":
             if depth == 0:
-                start = index
-                commas = []
+                bounds = [index]
             depth += 1
         elif char == "}" and depth > 0:
             depth -= 1
-            if depth == 0:
-                if not commas:
-                    continue
-                head, tail = glob[:start], glob[index + 1 :]
-                bounds = [start, *commas, index]
-                return [
-                    expanded
-                    for left, right in itertools.pairwise(bounds)
-                    for expanded in expand_braces(head + glob[left + 1 : right] + tail)
-                ]
+            if depth == 0 and len(bounds) > 1:
+                return [*bounds, index]
         elif char == "," and depth == 1:
-            commas.append(index)
-    return [glob]
+            bounds.append(index)
+        index += 1
+    return None
 
 
 @dataclass(frozen=True, slots=True)

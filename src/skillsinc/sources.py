@@ -229,11 +229,14 @@ class SourceReader:
             stem = self._stem(path.name, SUFFIXES[kind])
             if stem is None:
                 continue
-            if stem in items:
+            # Names differing only in case collide on case-insensitive systems
+            key = stem.casefold()
+            if key in items:
                 error = SourceError(
-                    f"two {kind} files define '{stem}' in {directory}: {path}"
+                    f"two {kind} files define '{stem}' (ignoring letter case)"
+                    f" in {directory}: {path}"
                 )
-                items[stem] = self._unreadable(source, kind, stem, path.name, error)
+                items[key] = self._unreadable(source, kind, stem, path.name, error)
                 continue
             try:
                 name = self._name(stem, path)
@@ -241,30 +244,61 @@ class SourceReader:
                 if kind is Kind.INSTRUCTION:
                     self._check_scope(document.frontmatter, path)
             except (SourceError, FrontmatterError) as err:
-                items[stem] = self._unreadable(source, kind, stem, path.name, err)
+                items[key] = self._unreadable(source, kind, stem, path.name, err)
                 continue
-            items[name] = Customization(kind, name, source.name, document, path.name)
+            items[key] = Customization(kind, name, source.name, document, path.name)
         return list(items.values())
 
     def _nested_files(self, source: SourceConfig, directory: Path) -> list[Path]:
-        """Return the files under ``directory``, skipping excluded folders."""
+        """Return the files under ``directory``, including its subfolders.
+
+        Excluded folders, links, junctions, and the folders of other kinds
+        (when the layout nests them here) are skipped. A directory that is
+        the library root is read flat, so a layout of ``"."`` keeps reading
+        only the files beside the other kinds.
+        """
+        if directory.resolve() == source.path.resolve():
+            return sorted(directory.iterdir())
+        reserved = {
+            (source.path / folder).resolve()
+            for kind, folder in source.layout.items()
+            if kind is not Kind.INSTRUCTION
+        }
+        reserved.add((source.path / source.plugins).resolve())
         paths: list[Path] = []
         for root, directories, files in os.walk(directory, onerror=self._walk_error):
             directories[:] = sorted(
-                name for name in directories if not self._excluded(source, name)
+                name
+                for name in directories
+                if not self._excluded(source, name)
+                and not self._linked(Path(root) / name)
+                and (Path(root) / name).resolve() not in reserved
             )
             paths.extend(Path(root) / name for name in sorted(files))
         return paths
+
+    @staticmethod
+    def _linked(path: Path) -> bool:
+        """Return True if ``path`` is a symbolic link or a Windows junction."""
+        return path.is_symlink() or path.is_junction()
 
     @staticmethod
     def _check_scope(frontmatter: Frontmatter, path: Path) -> None:
         """Refuse an instruction scoped both the Copilot and the Claude way.
 
         Raises:
-            SourceError: If it sets both ``applyTo`` and ``paths``.
+            SourceError: If it sets both ``applyTo`` and ``paths``, or a
+                ``paths`` entry is not text.
         """
         if "applyTo" in frontmatter and "paths" in frontmatter:
             msg = f"{path}: set applyTo or paths, not both"
+            raise SourceError(msg)
+        value = frontmatter.get("paths")
+        patterns = value if isinstance(value, list) else [value]
+        if "paths" in frontmatter and not all(
+            isinstance(pattern, str) for pattern in patterns
+        ):
+            msg = f"{path}: paths must be a glob or a list of globs"
             raise SourceError(msg)
 
     def _json_items(

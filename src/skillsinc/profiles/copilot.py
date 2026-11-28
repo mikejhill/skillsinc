@@ -70,7 +70,7 @@ class CopilotProfile(Profile):
     )
     support: ClassVar[Mapping[Kind, Support]] = {
         Kind.SKILL: Support.EXACT,
-        Kind.INSTRUCTION: Support.EXACT,
+        Kind.INSTRUCTION: Support.CONVERTED,
         Kind.AGENT: Support.EXACT,
         Kind.PROMPT: Support.UNSUPPORTED,
         Kind.MCP: Support.EXACT,
@@ -149,7 +149,7 @@ class VSCodeProfile(Profile):
     )
     support: ClassVar[Mapping[Kind, Support]] = {
         Kind.SKILL: Support.UNSUPPORTED,
-        Kind.INSTRUCTION: Support.EXACT,
+        Kind.INSTRUCTION: Support.CONVERTED,
         Kind.AGENT: Support.EXACT,
         Kind.PROMPT: Support.EXACT,
         Kind.MCP: Support.CONVERTED,

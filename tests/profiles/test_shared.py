@@ -109,6 +109,9 @@ class TestProfile:
             ("x.{a,{b,c}}", ["x.a", "x.b", "x.c"]),
             ("{only}.md", ["{only}.md"]),
             ("{open,", ["{open,"]),
+            ("a[,]b", ["a[,]b"]),
+            ("x[{,}]y.{a,b}", ["x[{,}]y.a", "x[{,}]y.b"]),
+            ("a[b{c,d}", ["a[bc", "a[bd"]),
         ],
     )
     def test_expands_braces(self, glob: str, expected: list[str]) -> None:
@@ -116,6 +119,13 @@ class TestProfile:
         result = expand_braces(glob)
 
         assert result == expected, f"Expected {expected!r}, got {result!r}"
+
+    def test_expansion_past_the_limit_is_left_as_written(self) -> None:
+        """Stop expanding once a glob exceeds the pattern budget."""
+        glob = "{a,b}" * 4
+
+        assert expand_braces(glob, limit=8) == [glob], "Expected no expansion"
+        assert len(expand_braces(glob, limit=16)) == 16, "Expected 16 patterns"
 
     def test_body_without_variables_has_no_losses(self) -> None:
         """Plain prompt bodies require no variable conversion warning."""

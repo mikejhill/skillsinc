@@ -165,6 +165,100 @@ class TestSourceReader:
             SourceReader().read(Builder.source(library)), "two instructions"
         )
 
+    def test_case_only_instruction_names_mark_the_item(self, library: Path) -> None:
+        """Names differing only in case collide on case-insensitive systems."""
+        (library / "instructions/team").mkdir()
+        (library / "instructions/team/Global.md").write_text("Other", encoding="utf-8")
+
+        assert_item_error(
+            SourceReader().read(Builder.source(library)), "ignoring letter case"
+        )
+
+    def test_nested_walk_skips_linked_folders(
+        self, library: Path, tmp_path: Path
+    ) -> None:
+        """Never follow a symbolic link out of the library."""
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "leak.md").write_text("Leak", encoding="utf-8")
+        try:
+            (library / "instructions/linked").symlink_to(
+                outside, target_is_directory=True
+            )
+        except OSError:
+            pytest.skip("symlinks are not available")
+
+        items = SourceReader().read(Builder.source(library))
+
+        assert "instructions/leak" not in [item.selector for item in items], (
+            f"Expected the linked folder skipped, got {items!r}"
+        )
+
+    def test_nested_walk_skips_junctions(
+        self, library: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Never follow a Windows junction out of the library."""
+        junction = library / "instructions/junction"
+        junction.mkdir()
+        (junction / "leak.md").write_text("Leak", encoding="utf-8")
+        monkeypatch.setattr(Path, "is_junction", lambda path: path == junction)
+
+        items = SourceReader().read(Builder.source(library))
+
+        assert "instructions/leak" not in [item.selector for item in items], (
+            f"Expected the junction skipped, got {items!r}"
+        )
+
+    def test_nested_walk_skips_other_kind_folders(self, library: Path) -> None:
+        """Never read another kind's folder nested under instructions."""
+        (library / "instructions/agents").mkdir()
+        (library / "instructions/agents/inner.agent.md").write_text(
+            "---\ndescription: Inner\n---\nBody", encoding="utf-8"
+        )
+        layout = {kind: kind.value for kind in Kind}
+        layout[Kind.AGENT] = "instructions/agents"
+        source = replace(Builder.source(library), layout=layout)
+
+        items = SourceReader().read(source)
+
+        assert [item.selector for item in items] == [
+            "agents/inner",
+            "instructions/global",
+            "instructions/scoped",
+            "prompts/ask",
+            "skills/sample",
+        ], f"Expected no agent files as instructions, got {items!r}"
+
+    def test_root_instruction_layout_stays_flat(self, tmp_path: Path) -> None:
+        """A library-root instructions layout does not read skills or agents."""
+        (tmp_path / "rule.md").write_text("Rule", encoding="utf-8")
+        package = tmp_path / "skills/sample"
+        package.mkdir(parents=True)
+        (package / "SKILL.md").write_text(
+            "---\nname: sample\ndescription: Sample\n---\nBody", encoding="utf-8"
+        )
+        layout = {kind: kind.value for kind in Kind}
+        layout[Kind.INSTRUCTION] = "."
+        source = replace(Builder.source(tmp_path), layout=layout)
+
+        items = SourceReader().read(source)
+
+        assert [item.selector for item in items] == [
+            "instructions/rule",
+            "skills/sample",
+        ], f"Expected a flat root read, got {items!r}"
+
+    @pytest.mark.parametrize("value", ["[1, '*.py']", "{a: b}", "7"])
+    def test_non_text_paths_mark_the_item(self, library: Path, value: str) -> None:
+        """Every paths entry must be a glob."""
+        (library / "instructions/odd.md").write_text(
+            f"---\npaths: {value}\n---\nBody", encoding="utf-8"
+        )
+
+        assert_item_error(
+            SourceReader().read(Builder.source(library)), "paths must be a glob"
+        )
+
     def test_instruction_with_apply_to_and_paths_marks_the_item(
         self, library: Path
     ) -> None:
