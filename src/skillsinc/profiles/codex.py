@@ -178,6 +178,36 @@ class CodexProfile(Profile):
         entry = EntryOutput("config.toml", "mcp_servers", item.name, table)
         return Rendering(entries=(entry,), losses=tuple(losses))
 
+    @override
+    def library_server(self, entry: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+        """Return the library definition of a ``[mcp_servers.<name>]`` table.
+
+        Codex keys map back to library fields (``http_headers`` to ``headers``,
+        ``enabled_tools`` to ``tools``, the timeouts to their neutral options);
+        any other key goes into ``profiles.codex``.
+        """
+        server: dict[str, JsonValue] = {
+            "type": "stdio" if "command" in entry else "http"
+        }
+        consumed = {"enabled"}
+        for name, target in (*STDIO_FIELDS.items(), *HTTP_FIELDS.items()):
+            if target in entry:
+                server[name] = entry[target]
+                consumed.add(target)
+        if entry.get("enabled") is False:
+            server["enabled"] = False
+        for option, key in CODEX_TIMEOUTS.items():
+            if key in entry:
+                server[option] = entry[key]
+                consumed.add(key)
+        if "enabled_tools" in entry:
+            server["tools"] = entry["enabled_tools"]
+            consumed.add("enabled_tools")
+        extra = {key: value for key, value in entry.items() if key not in consumed}
+        if extra:
+            server["profiles"] = {self.name: extra}
+        return server
+
     @staticmethod
     def _transport(server: Mapping[str, JsonValue]) -> str | None:
         """Return why Codex cannot run the server's transport, if it cannot."""

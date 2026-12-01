@@ -9,7 +9,14 @@ from pathlib import Path
 from typing import ClassVar, Final, assert_never, override
 
 from skillsinc.jsonc import Jsonc
-from skillsinc.models import Customization, EntryOutput, Kind, Rendering, Support
+from skillsinc.models import (
+    Customization,
+    EntryOutput,
+    JsonValue,
+    Kind,
+    Rendering,
+    Support,
+)
 from skillsinc.paths import Environment
 from skillsinc.profiles.base import Profile
 
@@ -121,6 +128,11 @@ class CopilotProfile(Profile):
         path = "mcp-config.json" if self.project is None else "mcp.json"
         entry = EntryOutput(path, "mcpServers", item.name, server)
         return Rendering(entries=(entry,), losses=tuple(parts.losses))
+
+    @override
+    def library_server(self, entry: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+        """Return ``entry`` as written: Copilot CLI servers are copied verbatim."""
+        return dict(entry)
 
     def _instruction(self, item: Customization) -> Rendering:
         """Copy an instructions file, noting that Copilot CLI needs ``applyTo``."""

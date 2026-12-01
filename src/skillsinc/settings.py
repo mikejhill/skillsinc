@@ -97,10 +97,26 @@ class StatusSettings:
     log_level: str
 
 
+@dataclass(frozen=True, slots=True)
+class McpImportSettings:
+    """Options for ``skillsinc mcp import``."""
+
+    config_path: Path
+    name: str
+    destination: str
+    log_level: str
+    source: str | None = None
+    rename: str | None = None
+    secrets: tuple[str, ...] = ()
+    force: bool = False
+    dry_run: bool = False
+
+
 type Settings = (
     HarnessesSettings
     | HistorySettings
     | InitSettings
+    | McpImportSettings
     | PlanSettings
     | ProfilesSettings
     | ScheduleSettings

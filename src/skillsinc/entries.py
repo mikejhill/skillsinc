@@ -119,6 +119,14 @@ class EntryFile(ABC):
         return JsonEntryFile(raw)
 
     @abstractmethod
+    def value(self, container: str, key: str) -> JsonValue | None:
+        """Return the plain value at ``container.key``, or None if absent.
+
+        Raises:
+            ConflictError: If ``container`` exists but is not a table or object.
+        """
+
+    @abstractmethod
     def digest(self, container: str, key: str) -> str | None:
         """Return the digest of the value at ``container.key``, or None if absent.
 
@@ -168,6 +176,11 @@ class JsonEntryFile(EntryFile):
                 " Fix it by hand"
             )
             raise ConflictError(msg) from err
+
+    @override
+    def value(self, container: str, key: str) -> JsonValue | None:
+        """Return the value at ``container.key``, or None if absent."""
+        return self._container(container, create=False).get(key)
 
     @override
     def digest(self, container: str, key: str) -> str | None:
@@ -255,6 +268,11 @@ class JsoncEntryFile(EntryFile):
                 " SkillSinc will not rewrite it. Fix it by hand"
             )
             raise ConflictError(msg) from err
+
+    @override
+    def value(self, container: str, key: str) -> JsonValue | None:
+        """Return the value at ``container.key``, or None if absent."""
+        return self._container(container).get(key)
 
     @override
     def digest(self, container: str, key: str) -> str | None:
@@ -432,6 +450,14 @@ class TomlEntryFile(EntryFile):
                 " Fix it by hand"
             )
             raise ConflictError(msg) from err
+
+    @override
+    def value(self, container: str, key: str) -> JsonValue | None:
+        """Return the value at ``container.key`` as plain data, or None if absent."""
+        values = self._container(container)
+        if values is None or key not in values:
+            return None
+        return self._plain(values[key])
 
     @override
     def digest(self, container: str, key: str) -> str | None:

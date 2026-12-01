@@ -20,12 +20,14 @@ from skillsinc.commands import (
     StatusCommand,
 )
 from skillsinc.exceptions import AppError, ConfigurationError
+from skillsinc.importer import McpImporter
 from skillsinc.paths import Environment
 from skillsinc.profiles.registry import ProfileRegistry
 from skillsinc.schedule import Runner
 from skillsinc.settings import (
     HistorySettings,
     InitSettings,
+    McpImportSettings,
     PlanSettings,
     ProfilesSettings,
     ScheduleSettings,
@@ -108,6 +110,10 @@ class Application:
         """Run the handler for ``settings``."""
         if isinstance(settings, InitSettings):
             return InitCommand(self._profiles, self._environment).run(
+                settings, self._out
+            )
+        if isinstance(settings, McpImportSettings):
+            return McpImporter(self._profiles, self._environment).run(
                 settings, self._out
             )
         if isinstance(settings, PlanSettings):

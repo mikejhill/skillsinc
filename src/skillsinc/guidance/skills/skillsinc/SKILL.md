@@ -27,6 +27,10 @@ contact a remote, or migrate existing content without authorization.
   all tasks; Claude Code's `paths` list also works, but not both.
 - Put requested agents in `agents/<name>.agent.md` and prompts in
   `prompts/<name>.prompt.md`.
+- Put MCP servers in `mcp/<name>.json`. Write tokens, keys, and private URLs as
+  `${secret:NAME}` (0.11.0+) and keep the values in the machine's SkillSinc
+  `secrets.json`, never in the library. `skillsinc mcp import` copies a server
+  from a harness and `--secret FIELD` moves a value out.
 - Edit canonical sources, including this skill and its companion instruction.
   Do not patch managed destination copies as the durable fix.
 - Keep repository-specific guidance with its project. Do not stage credentials,

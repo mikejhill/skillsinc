@@ -259,6 +259,58 @@ A narrower `--profile` on a one-off run therefore removes the other profiles' it
 
 A configuration without `profiles` behaves exactly as before. Versions before 0.9.0 reject the `profiles` keys, so upgrade every machine that shares the file before adding them.
 
+## MCP server secrets
+
+Starting with **0.11.0**, a library MCP server can refer to values that stay on each machine instead of in the library ([decision 0029](../decisions/0029-mcp-secrets-and-import.md)). Write `${secret:NAME}` anywhere in a string, alone or inside a longer one:
+
+```json
+{
+  "type": "http",
+  "url": "https://ha.example.net/${secret:HOME_ASSISTANT_PATH}"
+}
+```
+
+```json
+{
+  "command": "npx",
+  "args": ["-y", "some-mcp"],
+  "env": { "API_KEY": "${secret:SOME_API_KEY}" }
+}
+```
+
+Each machine supplies the values in `secrets.json` beside its user configuration (`~/.config/skillsinc/secrets.json`, or the file `$SKILLSINC_SECRETS` names), a JSONC object of names to strings:
+
+```jsonc
+// Never commit this file.
+{
+  "HOME_ASSISTANT_PATH": "private_...",
+  "SOME_API_KEY": "...",
+}
+```
+
+A name missing from the file is read from an environment variable of the same name (case-insensitive on Windows). SkillSinc replaces every reference before converting the server, so Claude Code, Copilot CLI, VS Code, and Codex all receive the plain value. Names use letters, digits, `_`, `.`, and `-`. VS Code's own `${env:...}` and `${input:...}` are left for VS Code.
+
+If a reference cannot be resolved on a machine, that server is an item error there: every destination it is routed to is blocked and unchanged until the secret is added, and other destinations sync. Plans, reports, history, and error messages never show a value. The `generic` profile copies the library file as written, so exports keep the references. Keep `secrets.json` out of any repository and out of folders you replicate to machines that should not have it. Versions before 0.11.0 copy `${secret:...}` as literal text, so upgrade every machine before using references.
+
+### Import a server from a harness
+
+`skillsinc mcp import` copies a server you added in a harness into a source library:
+
+```sh
+skillsinc mcp import home-assistant --from claude --into private --secret url
+```
+
+| Option                  | Meaning                                                                                                                                                                                                   |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--from DESTINATION`    | Required. A configured destination; its profile says which file to read (`~/.claude.json`, `mcp-config.json`, VS Code's `mcp.json`, or Codex's `config.toml`)                                             |
+| `--into SOURCE`         | The local source to write `mcp/<name>.json` into; required when there is more than one. Remote sources are refused                                                                                        |
+| `--secret FIELD[=NAME]` | Repeatable. Moves a text field (`url`, `env.API_KEY`, `headers.Authorization`, `args.2`) into `secrets.json` and writes `${secret:NAME}` in its place. Default name: `HOME_ASSISTANT_URL` for `url` above |
+| `--as NAME`             | Name the library definition differently                                                                                                                                                                   |
+| `--force`               | Replace an existing definition                                                                                                                                                                            |
+| `--dry-run`             | Print the definition and the secrets it would store; write nothing                                                                                                                                        |
+
+The harness entry is translated back into the library format: Codex's `http_headers`, `enabled_tools`, `enabled = false`, and timeouts become `headers`, `tools`, `enabled`, and `startupTimeoutSec`/`toolTimeoutSec`, and fields only one harness understands go under `profiles.<profile>`. A Claude Code server added with `--scope local` is found in its project's entry in `~/.claude.json`. Import changes neither the configuration nor the harness. Afterwards, route `mcp/<name>` to the destinations that should have it, run `skillsinc plan`, then `skillsinc sync --adopt -d <destination>` to take over the existing entry. On every other machine, add the secret to that machine's `secrets.json` before its next sync.
+
 ## Removing things
 
 ### Disable resources while preserving their sources

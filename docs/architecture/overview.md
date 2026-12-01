@@ -28,6 +28,8 @@ graph LR
 | `conditions`, `selection`     | Define sync profiles; choose the active ones and narrow routes to them |
 | `sources`                     | Read a library completely, expanding plugins, or raise `SourceError`   |
 | `remote`                      | Refresh Git sources into last-known-good cached checkouts              |
+| `secrets`                     | Resolve `${secret:NAME}` in MCP servers from this machine's secrets    |
+| `importer`                    | `mcp import`: read a harness's server back into a library definition   |
 | `frontmatter`                 | Split Markdown into YAML frontmatter and body; render it back          |
 | `profiles/*`                  | Per-harness layout and conversion; return files, blocks, and losses    |
 | `planner`                     | Select items per route, render, apply loss policy, detect clashes      |

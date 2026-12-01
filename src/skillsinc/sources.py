@@ -27,6 +27,7 @@ from skillsinc.models import (
     valid_name,
 )
 from skillsinc.remote import RemoteCache
+from skillsinc.secrets import SecretStore
 
 logger = logging.getLogger(__name__)
 
@@ -86,9 +87,11 @@ class SourceReader:
         self,
         codec: FrontmatterCodec | None = None,
         remotes: RemoteCache | None = None,
+        secrets: SecretStore | None = None,
     ) -> None:
         self._codec = codec or FrontmatterCodec()
         self._remotes = remotes
+        self._secrets = secrets
         self._warnings: dict[str, str] = {}
 
     @property
@@ -342,6 +345,8 @@ class SourceReader:
         except (UnicodeDecodeError, ValueError) as err:
             msg = f"{path}: invalid {JSON_LABELS[kind]} ({err})"
             raise SourceError(msg) from err
+        if kind is Kind.MCP:
+            value = self._resolve(value, path)
         check(value, path)
         document = Document(frontmatter=value, body="", raw=raw)
         return Customization(kind, name, source.name, document, path.name)
@@ -424,19 +429,20 @@ class SourceReader:
             msg = f"{path}: 'mcpServers' must be a JSON object"
             raise SourceError(msg)
         items: list[Customization] = []
-        for key, server in sorted(servers.items()):
+        for key, written in sorted(servers.items()):
             try:
                 name = self._name(key, path)
-                if not isinstance(server, dict):
+                if not isinstance(written, dict):
                     msg = f"{path}: MCP server '{name}' must be a JSON object"
                     raise SourceError(msg)  # noqa: TRY301 — recorded per item below
+                raw = JsonDocument.dump(written)
+                server = self._resolve(written, path)
                 self._check_server(server, path)
             except SourceError as err:
                 items.append(
                     self._unreadable(source, Kind.MCP, key, f"{key}.json", err)
                 )
                 continue
-            raw = JsonDocument.dump(server)
             document = Document(frontmatter=server, body="", raw=raw)
             items.append(
                 Customization(Kind.MCP, name, source.name, document, f"{name}.json")
@@ -444,6 +450,20 @@ class SourceReader:
         return items
 
     # Internals
+
+    def _resolve(self, server: Frontmatter, path: Path) -> Frontmatter:
+        """Replace ``${secret:NAME}`` references with this machine's values.
+
+        The item's ``raw`` bytes keep the references, so a verbatim copy (the
+        ``generic`` profile) never holds a secret value.
+
+        Raises:
+            SourceError: If a referenced secret is not available here.
+        """
+        if self._secrets is None or not SecretStore.references(server):
+            return server
+        resolved = self._secrets.resolve(server, path)
+        return resolved if isinstance(resolved, dict) else server
 
     def _parse(self, path: Path) -> Document:
         """Parse a Markdown file."""
