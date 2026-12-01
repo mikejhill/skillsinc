@@ -24,6 +24,7 @@ from skillsinc.conditions import variable
 from skillsinc.entries import JsonDocument
 from skillsinc.exceptions import SourceError
 from skillsinc.jsonc import Jsonc
+from skillsinc.lock import StateLock
 from skillsinc.models import Frontmatter, JsonValue
 from skillsinc.paths import Environment
 from skillsinc.process import ChildWindows
@@ -195,37 +196,73 @@ class SecretStore:
         return values.get(name)
 
     def save(self, name: str, value: str) -> None:
-        """Store ``value`` as secret ``name``, keeping the file's other text.
+        """Store ``value`` as secret ``name``; see ``save_all``."""
+        self.save_all({name: value}, replace=True)
 
-        The file is replaced atomically by a sibling restricted to its owner,
-        so it is never left half written or readable by others.
+    def save_all(self, values: Mapping[str, str], *, replace: bool) -> None:
+        """Store ``values``, keeping the file's other text, in one replacement.
+
+        A lock beside the file serializes writers, so concurrent saves never
+        drop each other's names. The replacement is created empty, restricted
+        to its owner, and only then filled, so no other user can read it.
 
         Raises:
-            SourceError: If the existing file is unreadable or not a JSONC object.
+            SourceError: If the file is unreadable or not a JSONC object, or
+                (without ``replace``) a name already holds a different value.
+            LockError: If another save holds the lock.
         """
         path = self.path
-        try:
-            text = path.read_text(encoding="utf-8-sig") if path.exists() else STARTER
-            updated = Jsonc.set_path(text, [name], value)
-        except (OSError, ValueError) as err:
-            msg = f"{path}: cannot add a secret ({type(err).__name__}); fix it by hand"
-            raise SourceError(msg) from err
         path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, name_ = tempfile.mkstemp(
+        with StateLock(path.with_name(f".{path.name}.lock")):
+            self._values = None
+            self._problem = None
+            current = self._load()
+            if self._problem is not None:
+                msg = f"secrets file unusable: {self._problem}"
+                raise SourceError(msg)
+            if not replace:
+                for name, value in values.items():
+                    if current.get(name, value) != value:
+                        msg = (
+                            f"secret '{name}' already holds a different value in"
+                            f" {path}; choose another name, or replace it"
+                        )
+                        raise SourceError(msg)
+            try:
+                text = (
+                    path.read_text(encoding="utf-8-sig") if path.exists() else STARTER
+                )
+                for name, value in values.items():
+                    text = Jsonc.set_path(text, [name], value)
+            except (
+                OSError,
+                ValueError,
+            ) as err:  # pragma: no cover - changed since load
+                msg = (
+                    f"{path}: cannot add a secret ({type(err).__name__});"
+                    " fix it by hand"
+                )
+                raise SourceError(msg) from err
+            self._replace(path, text)
+        self._values = None
+        self._problem = None
+
+    def _replace(self, path: Path, text: str) -> None:
+        """Atomically replace ``path`` with ``text`` via an owner-only sibling."""
+        descriptor, name = tempfile.mkstemp(
             dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
         )
-        temporary = Path(name_)
+        os.close(descriptor)
+        temporary = Path(name)
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(updated)
             self._restrict(temporary)
+            with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
             temporary.replace(path)
         except BaseException:
             with contextlib.suppress(OSError):
                 temporary.unlink()
             raise
-        self._values = None
-        self._problem = None
 
     def _load(self) -> dict[str, str]:
         """Return the secrets file's values; a missing file holds none."""

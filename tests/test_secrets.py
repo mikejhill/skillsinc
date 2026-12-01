@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 from tests.conftest import Builder, Sandbox
 
-from skillsinc.exceptions import SourceError
+from skillsinc.exceptions import LockError, SourceError
+from skillsinc.lock import StateLock
 from skillsinc.models import JsonValue, Kind
 from skillsinc.paths import Environment
 from skillsinc.secrets import PROJECT_REFUSAL, SECRETS_VARIABLE, SecretStore
@@ -149,10 +150,43 @@ class TestSecretStore:
         store.save("A", "1")
         store.save("B", "2")
 
-        leftovers = [p.name for p in store.path.parent.iterdir() if p != store.path]
+        leftovers = [
+            p.name
+            for p in store.path.parent.iterdir()
+            if p != store.path and not p.name.endswith(".lock")
+        ]
         assert leftovers == [], f"Expected no temporary files, got {leftovers}"
         assert len(restricted) == 2, restricted
         assert all(path.parent == store.path.parent for path in restricted)
+
+    def test_save_all_refuses_a_different_value(self, environment: Environment) -> None:
+        """Without ``replace``, a stored name keeps its value."""
+        store = _store(environment, '{"A": "1"}')
+        store.save_all({"A": "1", "B": "2"}, replace=False)
+        with pytest.raises(SourceError, match="already holds a different value"):
+            store.save_all({"A": "other"}, replace=False)
+        assert SecretStore(environment).lookup("A", ORIGIN) == "1"
+        assert SecretStore(environment).lookup("B", ORIGIN) == "2"
+
+    def test_concurrent_save_is_refused(self, environment: Environment) -> None:
+        """A save while another holds the lock fails instead of losing names."""
+        store = SecretStore(environment)
+        store.path.parent.mkdir(parents=True)
+        lock = StateLock(store.path.with_name(".secrets.json.lock"))
+        with lock, pytest.raises(LockError):
+            SecretStore(environment).save("A", "1")
+        assert not store.path.exists()
+
+    def test_restrict_runs_before_any_secret_is_written(
+        self, environment: Environment
+    ) -> None:
+        """The temporary file is still empty when it is restricted."""
+        sizes: list[int] = []
+        store = SecretStore(
+            environment, restrict=lambda p: sizes.append(p.stat().st_size)
+        )
+        store.save("A", "1")
+        assert sizes == [0], sizes
 
     def test_failed_save_keeps_the_old_file(self, environment: Environment) -> None:
         """If restricting fails, the temporary file goes and the old one stays."""
@@ -165,7 +199,9 @@ class TestSecretStore:
         with pytest.raises(OSError, match="no ACL"):
             SecretStore(environment, restrict=refuse).save("B", "2")
         assert store.path.read_text(encoding="utf-8") == '{"A": "1"}'
-        assert [p.name for p in store.path.parent.iterdir()] == ["secrets.json"]
+        assert [
+            p.name for p in store.path.parent.iterdir() if not p.name.endswith(".lock")
+        ] == ["secrets.json"]
 
     def test_unreadable_file_is_reported(self, environment: Environment) -> None:
         """A secrets path that cannot be read as a file is named in the error."""
@@ -198,11 +234,12 @@ class TestSecretStore:
     ) -> None:
         """An existing file that is not a JSONC object is left alone."""
         store = _store(environment, "[]")
-        with pytest.raises(SourceError, match="fix it by hand"):
+        with pytest.raises(SourceError, match="unusable"):
             store.save("TOKEN", "x")
+        assert store.path.read_text(encoding="utf-8") == "[]"
         store.path.unlink()
         store.path.mkdir()
-        with pytest.raises(SourceError, match=r"IsADirectoryError|PermissionError"):
+        with pytest.raises(SourceError, match="unusable"):
             store.save("TOKEN", "x")
         store.path.rmdir()
 

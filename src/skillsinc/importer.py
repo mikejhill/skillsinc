@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,13 +13,20 @@ from typing import Final, TextIO, cast
 
 from skillsinc.config import Config, ConfigLoader, DestinationConfig, SourceConfig
 from skillsinc.entries import EntryFile, JsonDocument
-from skillsinc.exceptions import AppError, ConfigurationError
+from skillsinc.exceptions import AppError, ConfigurationError, SourceError
 from skillsinc.models import Customization, Document, JsonValue, Kind, valid_name
 from skillsinc.paths import Environment, destination_file
 from skillsinc.profiles.base import Profile
 from skillsinc.profiles.registry import ProfileRegistry
-from skillsinc.secrets import SecretStore, reference, valid_secret_name
+from skillsinc.secrets import (
+    PROJECT_REFUSAL,
+    SECRETS_VARIABLE,
+    SecretStore,
+    reference,
+    valid_secret_name,
+)
 from skillsinc.settings import McpImportSettings
+from skillsinc.sources import SourceReader
 
 PROBE: Final = {"command": "probe"}
 """A minimal server rendered only to learn where a profile keeps servers."""
@@ -57,15 +67,21 @@ class McpImporter:
                 raise ConfigurationError(msg)
         found, where = self._read(profile, destination, settings.name)
         server = profile.library_server(found)
-        extracted = [self._extract(server, name, spec) for spec in settings.secrets]
+        extracted = self._extract_all(server, name, settings.secrets)
         source = self._source(config, settings.source)
         target = self._target(source, name)
+        try:
+            SourceReader.check_server(server, target)
+        except SourceError as err:
+            raise McpImportError(str(err)) from err
         if target.exists() and not settings.force:
             msg = f"{target} already exists; pass --force to replace it"
             raise McpImportError(msg)
         content = JsonDocument.dump(server)
         store = SecretStore(self._environment)
-        self._check_secrets(store, extracted, force=settings.force)
+        if extracted:
+            self._check_eligible(config, source, store, extracted)
+        chosen = self._chosen(store, extracted, force=settings.force)
         if settings.dry_run:
             out.write(f"Would write {target}:\n")
             out.write(content.decode())
@@ -74,10 +90,13 @@ class McpImporter:
                 for item in extracted
             )
             return 0
-        for item in extracted:
-            store.save(item.name, item.value)
-        target.parent.mkdir(exist_ok=True)
-        target.write_bytes(content)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if chosen:
+            try:
+                store.save_all(chosen, replace=settings.force)
+            except AppError as err:
+                raise McpImportError(str(err)) from err
+        self._write(target, content)
         out.write(f"Imported '{settings.name}' from {where}\n")
         out.write(f"Wrote {target}\n")
         out.writelines(
@@ -111,6 +130,9 @@ class McpImporter:
                 is missing.
         """
         root = source.path
+        if root.is_symlink() or root.is_junction():
+            msg = f"{root} is a link or junction; not writing through it"
+            raise McpImportError(msg)
         if not root.is_dir():
             msg = (
                 f"source '{source.name}': directory not found: {root}; not creating it"
@@ -132,13 +154,19 @@ class McpImporter:
         if target.parent.exists() and not target.parent.is_dir():
             msg = f"{target.parent} is not a directory"
             raise McpImportError(msg)
+        if not target.resolve().is_relative_to(root.resolve()):
+            msg = f"{target} is outside source '{source.name}'"
+            raise McpImportError(msg)  # pragma: no cover - the checks above refuse it
         return target
 
     @staticmethod
-    def _check_secrets(
+    def _chosen(
         store: SecretStore, extracted: list[Extracted], *, force: bool
-    ) -> None:
-        """Refuse two values for one secret name, or replacing a stored value.
+    ) -> dict[str, str]:
+        """Return the secrets to store, refusing two values for one name.
+
+        A stored name with a different value is refused here for a clear
+        message, and again under the store's lock when saving.
 
         Raises:
             McpImportError: If a name would get two values, or (without
@@ -164,6 +192,59 @@ class McpImporter:
                     " --force to replace it"
                 )
                 raise McpImportError(msg)
+        return chosen
+
+    @staticmethod
+    def _check_eligible(
+        config: Config,
+        source: SourceConfig,
+        store: SecretStore,
+        extracted: list[Extracted],
+    ) -> None:
+        """Refuse ``--secret`` where the next sync could not resolve the reference.
+
+        Also refuses a secrets file inside any configured library, where the
+        values would sit beside definitions meant to be committed.
+
+        Raises:
+            McpImportError: If the reference or the store location is refused.
+        """
+        problem = None
+        if config.project is not None:
+            problem = PROJECT_REFUSAL
+        elif not source.secrets:
+            problem = f"source '{source.name}' has secrets turned off"
+        elif any(item.field.split(".")[0] == "type" for item in extracted):
+            problem = "'type' cannot hold a secret reference"
+        store_path = store.path.resolve()
+        for other in config.sources.values():
+            if store_path.is_relative_to(other.path.resolve()):
+                problem = (
+                    f"the secrets file {store.path} is inside source '{other.name}';"
+                    f" move it with ${SECRETS_VARIABLE}"
+                )
+        if problem is not None:
+            msg = f"--secret: {problem}"
+            raise McpImportError(msg)
+
+    @staticmethod
+    def _write(target: Path, content: bytes) -> None:
+        """Replace ``target`` atomically, never writing into an existing inode."""
+        descriptor, name = tempfile.mkstemp(
+            dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
+        )
+        temporary = Path(name)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(content)
+            temporary.replace(target)
+        except BaseException as err:
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+            if isinstance(err, OSError):
+                msg = f"cannot write {target} ({err.strerror or err})"
+                raise McpImportError(msg) from err
+            raise
 
     @staticmethod
     def _destination(config: Config, name: str) -> DestinationConfig:
@@ -252,15 +333,18 @@ class McpImporter:
             raise McpImportError(msg)
         return value, where
 
-    @staticmethod
     def _project_scoped(
-        raw: bytes, container: str, name: str
+        self, raw: bytes, container: str, name: str
     ) -> tuple[JsonValue, str | None]:
         """Find ``name`` among Claude Code's per-project servers in ``~/.claude.json``.
 
         Claude Code keeps servers added with ``--scope local`` under
-        ``projects.<folder>.mcpServers``. The first folder that has the server
-        is used.
+        ``projects.<folder>.mcpServers``. When several folders define it, the
+        one that is the working directory is used.
+
+        Raises:
+            McpImportError: If several folders define it and none is the
+                working directory.
         """
         try:
             document = JsonDocument.load(raw)
@@ -269,11 +353,43 @@ class McpImporter:
         projects = document.get("projects")
         if not isinstance(projects, dict):
             return None, None
+        found: dict[str, JsonValue] = {}
         for folder, settings in sorted(projects.items()):
             servers = settings.get(container) if isinstance(settings, dict) else None
             if isinstance(servers, dict) and name in servers:
-                return servers[name], folder
-        return None, None
+                found[folder] = servers[name]
+        if len(found) > 1:
+            here = self._folder_key(str(self._environment.working_directory))
+            matches = [folder for folder in found if self._folder_key(folder) == here]
+            if not matches:
+                msg = (
+                    f"Claude Code projects {', '.join(found)} each define '{name}';"
+                    " run the import from the project folder you mean"
+                )
+                raise McpImportError(msg)
+            found = {matches[0]: found[matches[0]]}
+        return next(((value, folder) for folder, value in found.items()), (None, None))
+
+    def _folder_key(self, folder: str) -> str:
+        """Return ``folder`` comparable to another spelling of the same path."""
+        key = folder.replace("\\", "/").rstrip("/")
+        return key.casefold() if self._environment.platform == "win32" else key
+
+    @classmethod
+    def _extract_all(
+        cls, server: dict[str, JsonValue], name: str, specs: tuple[str, ...]
+    ) -> list[Extracted]:
+        """Extract each ``--secret`` field once.
+
+        Raises:
+            ConfigurationError: If one field is named twice.
+        """
+        fields = [spec.partition("=")[0] for spec in specs]
+        repeated = sorted({field for field in fields if fields.count(field) > 1})
+        if repeated:
+            msg = f"--secret names {', '.join(repeated)} more than once"
+            raise ConfigurationError(msg)
+        return [cls._extract(server, name, spec) for spec in specs]
 
     @staticmethod
     def _extract(server: dict[str, JsonValue], name: str, spec: str) -> Extracted:

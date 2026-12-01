@@ -128,7 +128,7 @@ class SourceReader:
                     items.extend(self._skills(source, directory))
                 elif kind is Kind.MCP:
                     items.extend(
-                        self._json_items(source, kind, directory, self._check_server)
+                        self._json_items(source, kind, directory, self.check_server)
                     )
                 elif kind is Kind.HOOK:
                     items.extend(
@@ -437,7 +437,7 @@ class SourceReader:
                     raise SourceError(msg)  # noqa: TRY301 — recorded per item below
                 raw = JsonDocument.dump(written)
                 server = self._resolve(source, written, path)
-                self._check_server(server, path)
+                self.check_server(server, path)
             except SourceError as err:
                 items.append(
                     self._unreadable(source, Kind.MCP, key, f"{key}.json", err)
@@ -517,7 +517,7 @@ class SourceReader:
             raise SourceError(msg)
 
     @staticmethod
-    def _check_server(server: Frontmatter, path: Path) -> None:
+    def check_server(server: Frontmatter, path: Path) -> None:
         """Require exactly one launch method: a ``command`` or a ``url``."""
         methods = [
             key

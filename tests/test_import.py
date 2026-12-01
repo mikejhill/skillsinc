@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
 import pytest
 from tests.conftest import Sandbox
 
+from skillsinc.lock import StateLock
 from skillsinc.secrets import SecretStore
 
 
@@ -226,6 +230,32 @@ class TestImportJourney:
         assert _definition(sandbox, "web") == {"type": "http", "url": "u"}
         assert missing == 1
 
+    def test_ambiguous_project_servers(self, sandbox: Sandbox) -> None:
+        """Two projects with the server need the working directory to choose."""
+        here = str(sandbox.environment.working_directory)
+        other = {"type": "http", "url": "https://other"}
+        _claude(
+            sandbox,
+            {
+                "projects": {
+                    "/elsewhere": {"mcpServers": {"home": other}},
+                    here.upper() if sys.platform == "win32" else here: {
+                        "mcpServers": {"home": HOME}
+                    },
+                }
+            },
+        )
+
+        chosen, output = sandbox.run("mcp", "import", "home", "--from", "target")
+        sandbox.environment = replace(sandbox.environment, cwd=sandbox.environment.home)
+        ambiguous, _ = sandbox.run(
+            "mcp", "import", "home", "--from", "target", "--as", "again"
+        )
+
+        assert chosen == 0, output
+        assert _definition(sandbox, "home") == HOME
+        assert ambiguous == 1
+
 
 class TestImportRefusals:
     """Each refusal leaves the library and secrets untouched."""
@@ -247,6 +277,144 @@ class TestImportRefusals:
         fresh = SecretStore(sandbox.environment)
         assert kept == "old"
         assert fresh.lookup("TAKEN", fresh.path) == "one"
+
+    def test_root_link_is_refused(self, sandbox: Sandbox, tmp_path: Path) -> None:
+        """A library root that is itself a link is not written through."""
+        _claude(sandbox, {"mcpServers": {"home": HOME}})
+        real = tmp_path / "real-library"
+        sandbox.library.rename(real)
+        sandbox.library.symlink_to(real, target_is_directory=True)
+
+        status, _ = sandbox.run("mcp", "import", "home", "--from", "target")
+
+        assert status == 1
+        assert not (real / "mcp").exists()
+
+    def test_secrets_file_inside_a_library_is_refused(self, sandbox: Sandbox) -> None:
+        """Values never land in a folder meant to be committed."""
+        _claude(sandbox, {"mcpServers": {"home": HOME}})
+        variables = {
+            **sandbox.environment.variables,
+            "SKILLSINC_SECRETS": str(sandbox.library / "secrets.json"),
+        }
+        sandbox.environment = replace(sandbox.environment, variables=variables)
+
+        status, _ = sandbox.run(
+            "mcp", "import", "home", "--from", "target", "--secret", "url"
+        )
+
+        assert status == 1
+        assert not (sandbox.library / "secrets.json").exists()
+        assert not (sandbox.library / "mcp").exists()
+
+    @pytest.mark.parametrize(
+        ("change", "spec"),
+        [("project", "url"), ("untrusted", "url"), ("none", "type")],
+    )
+    def test_ineligible_references_are_refused(
+        self, sandbox: Sandbox, change: str, spec: str
+    ) -> None:
+        """A reference the next sync would refuse is never written."""
+        project = sandbox.environment.home / "work"
+        project.mkdir()
+        sandbox.root = (
+            project if change == "project" else sandbox.environment.home
+        ) / ".claude"
+        sandbox.configure("claude")
+        config = json.loads(
+            sandbox.config_path.read_text(encoding="utf-8").split("\n", 1)[1]
+        )
+        if change == "project":
+            config["project"] = str(project)
+        if change == "untrusted":
+            config["sources"]["library"]["secrets"] = False
+        sandbox.config_path.write_text(json.dumps(config), encoding="utf-8")
+        servers = json.dumps({"mcpServers": {"home": HOME}})
+        (project / ".mcp.json").write_text(servers, "utf-8")
+        (sandbox.environment.home / ".claude.json").write_text(servers, "utf-8")
+
+        status, _ = sandbox.run(
+            "mcp", "import", "home", "--from", "target", "--secret", spec
+        )
+
+        assert status == 1
+        assert not SecretStore(sandbox.environment).path.exists()
+        assert not (sandbox.library / "mcp").exists()
+
+    def test_repeated_field_and_invalid_definition(self, sandbox: Sandbox) -> None:
+        """One field named twice, or a server with no launch method, is refused."""
+        _claude(sandbox, {"mcpServers": {"home": HOME, "empty": {"type": "http"}}})
+        base = ("mcp", "import")
+
+        twice, _ = sandbox.run(
+            *base, "home", "--from", "target", "--secret", "url=A", "--secret", "url=B"
+        )
+        empty, _ = sandbox.run(*base, "empty", "--from", "target")
+
+        assert (twice, empty) == (2, 1)
+        assert not (sandbox.library / "mcp").exists()
+
+    def test_nested_layout_is_created(self, sandbox: Sandbox) -> None:
+        """A nested ``layout.mcp`` is created inside an existing library."""
+        sandbox.root = sandbox.environment.home / ".claude"
+        sandbox.configure("claude")
+        config = json.loads(
+            sandbox.config_path.read_text(encoding="utf-8").split("\n", 1)[1]
+        )
+        config["sources"]["library"]["layout"] = {"mcp": "defs/mcp"}
+        sandbox.config_path.write_text(json.dumps(config), encoding="utf-8")
+        claude_json = sandbox.environment.home / ".claude.json"
+        claude_json.write_text(json.dumps({"mcpServers": {"home": HOME}}), "utf-8")
+
+        status, output = sandbox.run("mcp", "import", "home", "--from", "target")
+
+        assert status == 0, output
+        assert (sandbox.library / "defs/mcp/home.json").is_file()
+
+    def test_forced_replace_keeps_hard_links_apart(
+        self, sandbox: Sandbox, tmp_path: Path
+    ) -> None:
+        """``--force`` replaces the entry; another name for the old file keeps it."""
+        _claude(sandbox, {"mcpServers": {"home": HOME}})
+        existing = sandbox.library / "mcp/home.json"
+        existing.parent.mkdir()
+        existing.write_text('{"command": "old"}', encoding="utf-8")
+        other = tmp_path / "elsewhere.json"
+        os.link(existing, other)
+
+        status, _ = sandbox.run("mcp", "import", "home", "--from", "target", "--force")
+
+        assert status == 0
+        assert other.read_text(encoding="utf-8") == '{"command": "old"}'
+        assert _definition(sandbox, "home") == HOME
+
+    def test_failed_write_or_locked_store(self, sandbox: Sandbox) -> None:
+        """A write that fails leaves no temporary file; a locked store stops."""
+        _claude(sandbox, {"mcpServers": {"home": HOME}})
+        blocker = sandbox.library / "mcp/home.json"
+        blocker.mkdir(parents=True)
+        (blocker / "keep").write_text("x", encoding="utf-8")
+        store = SecretStore(sandbox.environment)
+        store.path.parent.mkdir(parents=True, exist_ok=True)
+
+        failed, _ = sandbox.run("mcp", "import", "home", "--from", "target", "--force")
+        lock = StateLock(store.path.with_name(".secrets.json.lock"))
+        with lock:
+            locked, _ = sandbox.run(
+                "mcp",
+                "import",
+                "home",
+                "--from",
+                "target",
+                "--as",
+                "x",
+                "--secret",
+                "url",
+            )
+
+        assert (failed, locked) == (1, 1)
+        assert sorted(p.name for p in blocker.parent.iterdir()) == ["home.json"]
+        assert not store.path.exists()
 
     def test_missing_library_root_is_not_created(self, sandbox: Sandbox) -> None:
         """A library that is not there stays absent."""
