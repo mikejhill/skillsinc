@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Final
 
 from skillsinc.history import Trigger
-from skillsinc.models import valid_name
 from skillsinc.paths import PROJECT_CONFIG, Environment
 from skillsinc.schedule import (
     DEFAULT_INTERVAL,
@@ -95,13 +94,11 @@ class CommandLine:
             trigger=Trigger(getattr(args, "trigger", Trigger.MANUAL.value)),
         )
 
+    @staticmethod
     def _mcp_import(
-        self, args: argparse.Namespace, config_path: Path, log_level: str
+        args: argparse.Namespace, config_path: Path, log_level: str
     ) -> McpImportSettings:
-        """Return ``mcp import`` settings, checking the server names."""
-        for name in (args.name, args.rename):
-            if name is not None and not valid_name(name):
-                self._parser.error(f"'{name}' is not a valid item name")
+        """Return ``mcp import`` settings."""
         return McpImportSettings(
             config_path=config_path,
             name=str(args.name),

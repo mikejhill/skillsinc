@@ -11,7 +11,7 @@ from typing import Final, TextIO, cast
 from skillsinc.config import Config, ConfigLoader, DestinationConfig, SourceConfig
 from skillsinc.entries import EntryFile, JsonDocument
 from skillsinc.exceptions import AppError, ConfigurationError
-from skillsinc.models import Customization, Document, JsonValue, Kind
+from skillsinc.models import Customization, Document, JsonValue, Kind, valid_name
 from skillsinc.paths import Environment, destination_file
 from skillsinc.profiles.base import Profile
 from skillsinc.profiles.registry import ProfileRegistry
@@ -50,17 +50,22 @@ class McpImporter:
         )
         destination = self._destination(config, settings.destination)
         profile = self._profiles.scoped(config.project).get(destination.profile)
-        found, where = self._read(profile, destination, settings.name)
         name = settings.rename or settings.name
+        for given in {settings.name, name}:
+            if not valid_name(given):
+                msg = f"'{given}' is not a valid item name"
+                raise ConfigurationError(msg)
+        found, where = self._read(profile, destination, settings.name)
         server = profile.library_server(found)
         extracted = [self._extract(server, name, spec) for spec in settings.secrets]
         source = self._source(config, settings.source)
-        target = library_target(source, name)
+        target = self._target(source, name)
         if target.exists() and not settings.force:
             msg = f"{target} already exists; pass --force to replace it"
             raise McpImportError(msg)
         content = JsonDocument.dump(server)
         store = SecretStore(self._environment)
+        self._check_secrets(store, extracted, force=settings.force)
         if settings.dry_run:
             out.write(f"Would write {target}:\n")
             out.write(content.decode())
@@ -71,7 +76,7 @@ class McpImporter:
             return 0
         for item in extracted:
             store.save(item.name, item.value)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(exist_ok=True)
         target.write_bytes(content)
         out.write(f"Imported '{settings.name}' from {where}\n")
         out.write(f"Wrote {target}\n")
@@ -91,6 +96,72 @@ class McpImporter:
                 " any token or private URL into the secrets file with --secret.\n"
             )
         return 0
+
+    @staticmethod
+    def _target(source: SourceConfig, name: str) -> Path:
+        """Return ``mcp/<name>.json`` in ``source``, refusing to leave its root.
+
+        The library root must exist: creating it could make a library on an
+        unmounted drive look empty, and the next sync would delete its output.
+        No folder on the way may be a link or junction, and the kind folder
+        must stay inside the root.
+
+        Raises:
+            McpImportError: If the target is outside the library or the root
+                is missing.
+        """
+        root = source.path
+        if not root.is_dir():
+            msg = (
+                f"source '{source.name}': directory not found: {root}; not creating it"
+            )
+            raise McpImportError(msg)
+        target = library_target(source, name)
+        relative = Path(source.layout[Kind.MCP])
+        if relative.is_absolute() or ".." in relative.parts:
+            msg = f"source '{source.name}': layout.mcp must stay inside the library"
+            raise McpImportError(msg)
+        current = root
+        for part in (*relative.parts, target.name):
+            current /= part
+            if current.is_symlink() or current.is_junction():
+                msg = f"{current} is a link or junction; not writing through it"
+                raise McpImportError(msg)
+        if target.parent.exists() and not target.parent.is_dir():
+            msg = f"{target.parent} is not a directory"
+            raise McpImportError(msg)
+        return target
+
+    @staticmethod
+    def _check_secrets(
+        store: SecretStore, extracted: list[Extracted], *, force: bool
+    ) -> None:
+        """Refuse two values for one secret name, or replacing a stored value.
+
+        Raises:
+            McpImportError: If a name would get two values, or (without
+                ``force``) a different value than the secrets file holds.
+        """
+        chosen: dict[str, str] = {}
+        for item in extracted:
+            if chosen.setdefault(item.name, item.value) != item.value:
+                msg = (
+                    f"--secret: two fields would be stored as '{item.name}';"
+                    " name them apart with FIELD=NAME"
+                )
+                raise McpImportError(msg)
+        try:
+            stored = {name: store.stored(name) for name in chosen}
+        except AppError as err:
+            raise McpImportError(str(err)) from err
+        for name, value in chosen.items():
+            if stored[name] not in {None, value} and not force:
+                msg = (
+                    f"secret '{name}' already holds a different value in"
+                    f" {store.path}; choose another name with FIELD=NAME, or pass"
+                    " --force to replace it"
+                )
+                raise McpImportError(msg)
 
     @staticmethod
     def _destination(config: Config, name: str) -> DestinationConfig:

@@ -14,7 +14,7 @@ from tests.conftest import Builder, Sandbox
 from skillsinc.exceptions import SourceError
 from skillsinc.models import JsonValue, Kind
 from skillsinc.paths import Environment
-from skillsinc.secrets import SECRETS_VARIABLE, SecretStore
+from skillsinc.secrets import PROJECT_REFUSAL, SECRETS_VARIABLE, SecretStore
 from skillsinc.sources import SourceReader
 
 ORIGIN = Path("mcp/server.json")
@@ -68,14 +68,21 @@ class TestSecretStore:
 
     def test_file_wins_over_the_environment(self, environment: Environment) -> None:
         """A name in the file is used even when a variable of that name exists."""
-        variables = {**environment.variables, "TOKEN": "from-env", "OTHER": "env"}
+        variables = {
+            **environment.variables,
+            "SKILLSINC_SECRET_TOKEN": "from-env",
+            "SKILLSINC_SECRET_OTHER_KEY": "env",
+            "PLAIN": "never",
+        }
         store = _store(replace(environment, variables=variables), '{"TOKEN": "file"}')
         assert store.lookup("TOKEN", ORIGIN) == "file"
-        assert store.lookup("OTHER", ORIGIN) == "env"
+        assert store.lookup("other.key", ORIGIN) == "env"
+        with pytest.raises(SourceError, match="SKILLSINC_SECRET_PLAIN"):
+            store.lookup("PLAIN", ORIGIN)
 
     def test_windows_variables_ignore_case(self, environment: Environment) -> None:
         """Windows environment names are matched without regard to case."""
-        variables = {**environment.variables, "TOKEN": "env"}
+        variables = {**environment.variables, "skillsinc_secret_token": "env"}
         windows = replace(environment, variables=variables, platform="win32")
         assert SecretStore(windows).lookup("token", ORIGIN) == "env"
 
@@ -103,7 +110,7 @@ class TestSecretStore:
         ("text", "problem"),
         [
             ("[1, 2]", "is not a JSON object"),
-            ("{not json", "is not a JSON object"),
+            ('{"A": 1e400}', "is not a JSON object"),
             ('{"TOKEN": 1}', "must map each name to a string"),
         ],
     )
@@ -111,11 +118,54 @@ class TestSecretStore:
         self, environment: Environment, text: str, problem: str
     ) -> None:
         """A broken file fails only lookups it cannot answer, and says why."""
-        variables = {**environment.variables, "FROM_ENV": "ok"}
+        variables = {**environment.variables, "SKILLSINC_SECRET_FROM_ENV": "ok"}
         store = _store(replace(environment, variables=variables), text)
         assert store.lookup("FROM_ENV", ORIGIN) == "ok"
-        with pytest.raises(SourceError, match=problem):
+        with pytest.raises(SourceError, match=problem) as caught:
             store.lookup("TOKEN", ORIGIN)
+        assert "400" not in str(caught.value), "Expected no file content quoted"
+        with pytest.raises(SourceError, match="unusable"):
+            store.stored("TOKEN")
+
+    def test_undecodable_file_is_reported(self, environment: Environment) -> None:
+        """A file that is not UTF-8 is a problem, not a crash."""
+        store = SecretStore(environment)
+        store.path.parent.mkdir(parents=True)
+        store.path.write_bytes(b"\xff\xfe{")
+        with pytest.raises(SourceError, match="UnicodeDecodeError"):
+            store.lookup("TOKEN", ORIGIN)
+
+    def test_refusal_replaces_every_lookup(self, environment: Environment) -> None:
+        """A project store refuses references even when the value exists."""
+        _store(environment, '{"TOKEN": "x"}')
+        store = SecretStore(environment, refusal=PROJECT_REFUSAL)
+        with pytest.raises(SourceError, match="usually committed"):
+            store.lookup("TOKEN", ORIGIN)
+
+    def test_save_is_atomic_and_restricted(self, environment: Environment) -> None:
+        """The new file is restricted before it replaces the old one."""
+        restricted: list[Path] = []
+        store = SecretStore(environment, restrict=restricted.append)
+        store.save("A", "1")
+        store.save("B", "2")
+
+        leftovers = [p.name for p in store.path.parent.iterdir() if p != store.path]
+        assert leftovers == [], f"Expected no temporary files, got {leftovers}"
+        assert len(restricted) == 2, restricted
+        assert all(path.parent == store.path.parent for path in restricted)
+
+    def test_failed_save_keeps_the_old_file(self, environment: Environment) -> None:
+        """If restricting fails, the temporary file goes and the old one stays."""
+
+        def refuse(path: Path) -> None:
+            msg = f"no ACL for {path.name}"
+            raise OSError(msg)
+
+        store = _store(environment, '{"A": "1"}')
+        with pytest.raises(OSError, match="no ACL"):
+            SecretStore(environment, restrict=refuse).save("B", "2")
+        assert store.path.read_text(encoding="utf-8") == '{"A": "1"}'
+        assert [p.name for p in store.path.parent.iterdir()] == ["secrets.json"]
 
     def test_unreadable_file_is_reported(self, environment: Environment) -> None:
         """A secrets path that cannot be read as a file is named in the error."""
@@ -150,7 +200,11 @@ class TestSecretStore:
         store = _store(environment, "[]")
         with pytest.raises(SourceError, match="fix it by hand"):
             store.save("TOKEN", "x")
-        assert store.path.read_text(encoding="utf-8") == "[]"
+        store.path.unlink()
+        store.path.mkdir()
+        with pytest.raises(SourceError, match=r"IsADirectoryError|PermissionError"):
+            store.save("TOKEN", "x")
+        store.path.rmdir()
 
 
 class TestSourceResolution:
@@ -212,6 +266,29 @@ class TestSourceResolution:
         assert errors["plain"] is None, f"Expected plain server fine: {errors!r}"
         for name in ("home", "kit"):
             assert "secret 'HOST' is not set" in str(errors[name]), errors
+
+    def test_type_and_untrusted_sources_are_refused(
+        self, environment: Environment, tmp_path: Path
+    ) -> None:
+        """``type`` never holds a reference; a source without trust uses none."""
+        root = self._library(
+            tmp_path / "lib",
+            {
+                "mcp/typed.json": '{"type": "${secret:T}", "url": "u"}',
+                "mcp/home.json": '{"url": "${secret:HOST}"}',
+            },
+        )
+        store = _store(environment, '{"HOST": "h", "T": "http"}')
+        untrusted = replace(Builder.source(root), secrets=False)
+
+        trusted = SourceReader(secrets=store).read(Builder.source(root))
+        refused = SourceReader(secrets=store).read(untrusted)
+
+        errors = {item.name: str(item.error) for item in trusted}
+        assert "'type' cannot hold a secret reference" in errors["typed"], errors
+        assert errors["home"] == "None", errors
+        home = next(item for item in refused if item.name == "home")
+        assert "may not use secrets" in str(home.error), home.error
 
     def test_without_a_store_references_stay_literal(self, tmp_path: Path) -> None:
         """A reader built without secrets leaves the text untouched."""
@@ -290,6 +367,41 @@ class TestSecretJourneys:
         assert status == 1, f"Expected a blocked destination, got {output!r}"
         assert "secret 'KEY' is not set on this machine" in output, output
         assert not (sandbox.root / "config.toml").exists(), "Expected no write"
+
+    def test_project_configuration_refuses_references(self, sandbox: Sandbox) -> None:
+        """A project's committed .mcp.json never receives a secret value."""
+        project = sandbox.environment.home / "work"
+        project.mkdir()
+        sandbox.config_path = project / ".config/skillsinc/config.json"
+        sandbox.root = project / ".claude"
+        sandbox.configure("claude")
+        self._server(sandbox, {"url": "https://h/${secret:KEY}"})
+        SecretStore(sandbox.environment).save("KEY", "value-here")
+
+        status, output = sandbox.run("sync", "--config", str(sandbox.config_path))
+
+        assert status == 1, f"Expected the destination blocked, got {output!r}"
+        assert "usually committed" in output, output
+        assert not (project / ".mcp.json").exists(), "Expected no .mcp.json"
+
+    def test_remote_sources_default_to_no_secrets(self, sandbox: Sandbox) -> None:
+        """The loader turns secrets off for Git remotes unless set."""
+        sandbox.configure("generic")
+        config = json.loads(
+            sandbox.config_path.read_text(encoding="utf-8").split("\n", 1)[1]
+        )
+        config["sources"]["remote"] = {"git": "https://example.test/x.git"}
+        config["sources"]["trusted"] = {
+            "git": "https://example.test/y.git",
+            "secrets": True,
+        }
+        sandbox.config_path.write_text(json.dumps(config), encoding="utf-8")
+
+        loaded = sandbox.load().sources
+
+        assert loaded["library"].secrets is True
+        assert loaded["remote"].secrets is False
+        assert loaded["trusted"].secrets is True
 
     def test_generic_copy_keeps_the_reference(self, sandbox: Sandbox) -> None:
         """A verbatim export never holds the value."""

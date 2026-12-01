@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import cast
 
@@ -229,6 +230,68 @@ class TestImportJourney:
 class TestImportRefusals:
     """Each refusal leaves the library and secrets untouched."""
 
+    def test_secret_collisions(self, sandbox: Sandbox) -> None:
+        """One name never gets two values; a stored value is kept unless forced."""
+        server = {"command": "c", "env": {"A": "one", "B": "two"}}
+        _claude(sandbox, {"mcpServers": {"x": server}})
+        store = SecretStore(sandbox.environment)
+        store.save("TAKEN", "old")
+        base = ("mcp", "import", "x", "--from", "target")
+
+        twice, _ = sandbox.run(*base, "--secret", "env.A=S", "--secret", "env.B=S")
+        taken, _ = sandbox.run(*base, "--secret", "env.A=TAKEN")
+        kept = store.lookup("TAKEN", store.path)
+        forced, _ = sandbox.run(*base, "--secret", "env.A=TAKEN", "--force")
+
+        assert (twice, taken, forced) == (1, 1, 0)
+        fresh = SecretStore(sandbox.environment)
+        assert kept == "old"
+        assert fresh.lookup("TAKEN", fresh.path) == "one"
+
+    def test_missing_library_root_is_not_created(self, sandbox: Sandbox) -> None:
+        """A library that is not there stays absent."""
+        _claude(sandbox, {"mcpServers": {"home": HOME}})
+        shutil.rmtree(sandbox.library)
+
+        status, _ = sandbox.run("mcp", "import", "home", "--from", "target")
+
+        assert status == 1
+        assert not sandbox.library.exists(), "Expected the root not recreated"
+
+    def test_target_must_stay_inside_the_library(
+        self, sandbox: Sandbox, tmp_path: Path
+    ) -> None:
+        """A linked kind folder or an escaping layout is refused."""
+        _claude(sandbox, {"mcpServers": {"home": HOME}})
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (sandbox.library / "mcp").symlink_to(outside, target_is_directory=True)
+
+        linked, _ = sandbox.run("mcp", "import", "home", "--from", "target")
+        (sandbox.library / "mcp").unlink()
+        (sandbox.library / "mcp").write_text("file", encoding="utf-8")
+        not_folder, _ = sandbox.run("mcp", "import", "home", "--from", "target")
+
+        assert (linked, not_folder) == (1, 1)
+        assert list(outside.iterdir()) == [], "Expected nothing written outside"
+
+    @pytest.mark.parametrize("layout", ["../escape", "/abs"])
+    def test_layout_outside_the_library(self, sandbox: Sandbox, layout: str) -> None:
+        """``layout.mcp`` that leaves the root is refused."""
+        sandbox.root = sandbox.environment.home / ".claude"
+        sandbox.configure("claude")
+        config = json.loads(
+            sandbox.config_path.read_text(encoding="utf-8").split("\n", 1)[1]
+        )
+        config["sources"]["library"]["layout"] = {"mcp": layout}
+        sandbox.config_path.write_text(json.dumps(config), encoding="utf-8")
+        claude_json = sandbox.environment.home / ".claude.json"
+        claude_json.write_text(json.dumps({"mcpServers": {"home": HOME}}), "utf-8")
+
+        status, _ = sandbox.run("mcp", "import", "home", "--from", "target")
+
+        assert status in {1, 2}, "Expected the escape refused"
+
     @pytest.mark.parametrize(
         ("document", "status"),
         [
@@ -297,8 +360,23 @@ class TestImportRefusals:
     def test_invalid_item_name_is_a_parse_error(self, sandbox: Sandbox) -> None:
         """Names must be portable item names."""
         sandbox.configure("claude")
-        with pytest.raises(SystemExit):
-            sandbox.run("mcp", "import", "a/b", "--from", "target")
+        bad_name, _ = sandbox.run("mcp", "import", "a/b", "--from", "target")
+        bad_as, _ = sandbox.run("mcp", "import", "a", "--from", "target", "--as", "..")
+        assert (bad_name, bad_as) == (2, 2)
+
+    def test_unusable_secrets_file(self, sandbox: Sandbox) -> None:
+        """A broken secrets file stops an import that would store a secret."""
+        _claude(sandbox, {"mcpServers": {"home": HOME}})
+        store = SecretStore(sandbox.environment)
+        store.path.parent.mkdir(parents=True, exist_ok=True)
+        store.path.write_text("[]", encoding="utf-8")
+
+        status, _ = sandbox.run(
+            "mcp", "import", "home", "--from", "target", "--secret", "url"
+        )
+
+        assert status == 1
+        assert not (sandbox.library / "mcp").exists()
 
     def test_source_choice(self, sandbox: Sandbox, tmp_path: Path) -> None:
         """Two local sources need ``--into``; a remote source is refused."""

@@ -104,6 +104,8 @@ class SourceConfig:
     include: tuple[str, ...] = ALL_ITEMS
     """Selectors of the items this source offers; everything else is left out."""
     rename: Mapping[str, str] = field(default_factory=dict[str, str])
+    secrets: bool = True
+    """Whether MCP servers may use this machine's ``${secret:NAME}`` values."""
     """New names by exact selector, applied before every other selector."""
 
     def includes(self, item: Customization) -> bool:
@@ -407,13 +409,23 @@ class ConfigLoader:
             raise ConfigurationError(msg)
         disabled = self._selectors(name, table, "disabled")
         rename = self._renames(name, table)
+        secrets = table.boolean("secrets", default=remote is None)
         table.finish()
         if remote is not None:
             path = self._environment.remote_cache / remote.cache_key(name)
         else:
             path = self._environment.expand(str(raw), base)
         return SourceConfig(
-            name, path, layout, exclude, plugins, disabled, remote, include, rename
+            name,
+            path,
+            layout,
+            exclude,
+            plugins,
+            disabled,
+            remote,
+            include,
+            rename,
+            secrets,
         )
 
     @classmethod

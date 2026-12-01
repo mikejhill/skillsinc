@@ -346,7 +346,7 @@ class SourceReader:
             msg = f"{path}: invalid {JSON_LABELS[kind]} ({err})"
             raise SourceError(msg) from err
         if kind is Kind.MCP:
-            value = self._resolve(value, path)
+            value = self._resolve(source, value, path)
         check(value, path)
         document = Document(frontmatter=value, body="", raw=raw)
         return Customization(kind, name, source.name, document, path.name)
@@ -436,7 +436,7 @@ class SourceReader:
                     msg = f"{path}: MCP server '{name}' must be a JSON object"
                     raise SourceError(msg)  # noqa: TRY301 — recorded per item below
                 raw = JsonDocument.dump(written)
-                server = self._resolve(written, path)
+                server = self._resolve(source, written, path)
                 self._check_server(server, path)
             except SourceError as err:
                 items.append(
@@ -451,17 +451,30 @@ class SourceReader:
 
     # Internals
 
-    def _resolve(self, server: Frontmatter, path: Path) -> Frontmatter:
+    def _resolve(
+        self, source: SourceConfig, server: Frontmatter, path: Path
+    ) -> Frontmatter:
         """Replace ``${secret:NAME}`` references with this machine's values.
 
         The item's ``raw`` bytes keep the references, so a verbatim copy (the
-        ``generic`` profile) never holds a secret value.
+        ``generic`` profile) never holds a secret value. ``type`` may not hold
+        a reference, because messages about an unusable transport quote it.
 
         Raises:
-            SourceError: If a referenced secret is not available here.
+            SourceError: If a referenced secret is not available here, or the
+                source is not trusted with secrets.
         """
         if self._secrets is None or not SecretStore.references(server):
             return server
+        if SecretStore.references(server.get("type")):
+            msg = f"{path}: 'type' cannot hold a secret reference"
+            raise SourceError(msg)
+        if not source.secrets:
+            msg = (
+                f"{path}: source '{source.name}' may not use secrets; set"
+                f" sources.{source.name}.secrets to true if you trust it"
+            )
+            raise SourceError(msg)
         resolved = self._secrets.resolve(server, path)
         return resolved if isinstance(resolved, dict) else server
 

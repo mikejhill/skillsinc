@@ -3,15 +3,20 @@
 A library MCP server may write ``${secret:NAME}`` inside any string. SkillSinc
 replaces each reference while reading the source, from this machine's secrets
 file (``secrets.json`` beside the user configuration, or ``$SKILLSINC_SECRETS``)
-and then from an environment variable called ``NAME``. The library therefore
-holds only names, and each machine supplies its own values.
+and then from the environment variable ``SKILLSINC_SECRET_<NAME>``. The library
+therefore holds only names, and each machine supplies its own values.
 """
 
 from __future__ import annotations
 
+import contextlib
+import getpass
 import os
 import re
-from collections.abc import Mapping
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Final
 
@@ -21,12 +26,20 @@ from skillsinc.exceptions import SourceError
 from skillsinc.jsonc import Jsonc
 from skillsinc.models import Frontmatter, JsonValue
 from skillsinc.paths import Environment
+from skillsinc.process import ChildWindows
 
 SECRETS_VARIABLE: Final = "SKILLSINC_SECRETS"
 """Environment variable naming the secrets file, overriding the default."""
 SECRETS_FILE: Final = "secrets.json"
 REFERENCE: Final = re.compile(r"\$\{secret:([^}]*)\}")
 NAME: Final = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
+VARIABLE_PREFIX: Final = "SKILLSINC_SECRET_"
+"""Prefix of the environment variable that can supply a secret."""
+VARIABLE_INVALID: Final = re.compile(r"[^A-Za-z0-9_]")
+PROJECT_REFUSAL: Final = (
+    "secret references are not resolved for a project configuration, because"
+    " its harness files (.mcp.json, .vscode/mcp.json) are usually committed"
+)
 STARTER: Final = (
     "// SkillSinc secrets for this machine (JSONC). Never commit this file.\n"
     "// MCP server definitions refer to each value as ${secret:NAME}.\n"
@@ -44,11 +57,59 @@ def reference(name: str) -> str:
     return f"${{secret:{name}}}"
 
 
+def secret_variable(name: str) -> str:
+    """Return the environment variable that can supply secret ``name``."""
+    return VARIABLE_PREFIX + VARIABLE_INVALID.sub("_", name).upper()
+
+
+def restrict_to_owner(path: Path) -> None:  # pragma: no cover - needs Windows
+    """Limit ``path`` to its owner: mode 0600, or an owner-only ACL on Windows.
+
+    Raises:
+        OSError: If Windows refuses the new access control list.
+    """
+    if sys.platform != "win32":
+        path.chmod(0o600)
+        return
+    result = subprocess.run(  # noqa: S603 - fixed program, no shell
+        [
+            str(
+                Path(os.environ.get("SYSTEMROOT", r"C:\Windows"))
+                / "System32/icacls.exe"
+            ),
+            str(path),
+            "/inheritance:r",
+            "/grant:r",
+            f"{getpass.getuser()}:F",
+        ],
+        capture_output=True,
+        check=False,
+        creationflags=ChildWindows().flags(),
+    )
+    if result.returncode != 0:
+        msg = f"icacls could not restrict {path} to its owner"
+        raise OSError(msg)
+
+
 class SecretStore:
     """This machine's secret values, read once on first use."""
 
-    def __init__(self, environment: Environment) -> None:
+    def __init__(
+        self,
+        environment: Environment,
+        *,
+        refusal: str | None = None,
+        restrict: Callable[[Path], None] = restrict_to_owner,
+    ) -> None:
+        """Bind the store to ``environment``.
+
+        With ``refusal``, every reference fails with that reason instead of
+        being looked up (a project configuration). ``restrict`` limits a newly
+        written file to its owner.
+        """
         self._environment = environment
+        self._refusal = refusal
+        self._restrict = restrict
         self._values: dict[str, str] | None = None
         self._problem: str | None = None
 
@@ -103,10 +164,13 @@ class SecretStore:
                 " names use letters, digits, '_', '.', and '-'"
             )
             raise SourceError(msg)
+        if self._refusal is not None:
+            msg = f"{path}: {self._refusal}"
+            raise SourceError(msg)
         values = self._load()
         if name in values:
             return values[name]
-        found = variable(self._environment, name)
+        found = variable(self._environment, secret_variable(name))
         if found:
             return found
         if self._problem is not None:
@@ -114,31 +178,54 @@ class SecretStore:
             raise SourceError(msg)
         msg = (
             f"{path}: secret '{name}' is not set on this machine; add it to"
-            f" {self.path} or set the environment variable {name}"
+            f" {self.path} or set the environment variable {secret_variable(name)}"
         )
         raise SourceError(msg)
+
+    def stored(self, name: str) -> str | None:
+        """Return the value the secrets file holds for ``name``, if any.
+
+        Raises:
+            SourceError: If the secrets file cannot be read as a JSONC object.
+        """
+        values = self._load()
+        if self._problem is not None:
+            msg = f"secrets file unusable: {self._problem}"
+            raise SourceError(msg)
+        return values.get(name)
 
     def save(self, name: str, value: str) -> None:
         """Store ``value`` as secret ``name``, keeping the file's other text.
 
-        A new file is created readable by its owner only.
+        The file is replaced atomically by a sibling restricted to its owner,
+        so it is never left half written or readable by others.
 
         Raises:
-            SourceError: If the existing file is not a JSONC object.
+            SourceError: If the existing file is unreadable or not a JSONC object.
         """
         path = self.path
-        text = path.read_text(encoding="utf-8-sig") if path.is_file() else STARTER
         try:
+            text = path.read_text(encoding="utf-8-sig") if path.exists() else STARTER
             updated = Jsonc.set_path(text, [name], value)
-        except ValueError as err:
-            msg = f"{path}: not a JSON object ({err}); fix it by hand"
+        except (OSError, ValueError) as err:
+            msg = f"{path}: cannot add a secret ({type(err).__name__}); fix it by hand"
             raise SourceError(msg) from err
         path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.exists():
-            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            os.close(descriptor)
-        path.write_text(updated, encoding="utf-8", newline="\n")
+        descriptor, name_ = tempfile.mkstemp(
+            dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+        )
+        temporary = Path(name_)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(updated)
+            self._restrict(temporary)
+            temporary.replace(path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+            raise
         self._values = None
+        self._problem = None
 
     def _load(self) -> dict[str, str]:
         """Return the secrets file's values; a missing file holds none."""
@@ -150,14 +237,15 @@ class SecretStore:
             text = path.read_text(encoding="utf-8-sig")
         except FileNotFoundError:
             return self._values
-        except OSError as err:
-            self._problem = f"cannot read {path} ({err.strerror or err})"
+        except (OSError, UnicodeDecodeError) as err:
+            self._problem = f"cannot read {path} ({type(err).__name__})"
             return self._values
         try:
             plain = Jsonc.blank_trailing_commas(Jsonc.blank_comments(text))
             loaded = JsonDocument.load(plain.encode())
-        except ValueError as err:
-            self._problem = f"{path} is not a JSON object ({err})"
+        except ValueError:
+            # The parser's message can quote the file, so it is not repeated
+            self._problem = f"{path} is not a JSON object of names and strings"
             return self._values
         strings = {
             key: value for key, value in loaded.items() if isinstance(value, str)

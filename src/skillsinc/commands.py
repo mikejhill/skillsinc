@@ -35,7 +35,7 @@ from skillsinc.schedule import (
     interpreter,
 )
 from skillsinc.schema import ConfigSchema
-from skillsinc.secrets import SecretStore
+from skillsinc.secrets import PROJECT_REFUSAL, SecretStore
 from skillsinc.selection import PROFILES_VARIABLE as SELECTION_VARIABLE
 from skillsinc.selection import Origin, ProfileSelector, Selection
 from skillsinc.settings import (
@@ -187,7 +187,10 @@ class PlanCommand:
         store = ManifestStore(state, config.project)
         reader = SourceReader(
             remotes=RemoteCache(self._environment),
-            secrets=SecretStore(self._environment),
+            secrets=SecretStore(
+                self._environment,
+                refusal=PROJECT_REFUSAL if config.project is not None else None,
+            ),
         )
         planner = Planner(profiles, reader, store, self._environment)
         reporter = Reporter(verbose=settings.verbose)
