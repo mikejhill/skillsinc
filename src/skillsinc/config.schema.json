@@ -173,6 +173,10 @@
           "additionalProperties": {
             "$ref": "#/$defs/text"
           }
+        },
+        "secrets": {
+          "type": "boolean",
+          "description": "Let this source's MCP servers use ${secret:NAME} values from this machine (default: true for a local path, false for a Git remote)."
         }
       },
       "oneOf": [

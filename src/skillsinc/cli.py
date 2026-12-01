@@ -21,6 +21,7 @@ from skillsinc.settings import (
     HarnessesSettings,
     HistorySettings,
     InitSettings,
+    McpImportSettings,
     PlanSettings,
     ProfilesSettings,
     ScheduleSettings,
@@ -71,6 +72,8 @@ class CommandLine:
         )
         if command == "status":
             return StatusSettings(config_path, bool(args.json), log_level)
+        if command == "mcp":
+            return self._mcp_import(args, config_path, log_level)
         if command == "history":
             return HistorySettings(
                 config_path, bool(args.json), int(args.limit), log_level
@@ -89,6 +92,23 @@ class CommandLine:
             log_file=Path(args.log_file) if args.log_file else None,
             profiles=profiles,
             trigger=Trigger(getattr(args, "trigger", Trigger.MANUAL.value)),
+        )
+
+    @staticmethod
+    def _mcp_import(
+        args: argparse.Namespace, config_path: Path, log_level: str
+    ) -> McpImportSettings:
+        """Return ``mcp import`` settings."""
+        return McpImportSettings(
+            config_path=config_path,
+            name=str(args.name),
+            destination=str(args.origin),
+            log_level=log_level,
+            source=args.into,
+            rename=args.rename,
+            secrets=tuple(args.secret or ()),
+            force=bool(args.force),
+            dry_run=bool(args.dry_run),
         )
 
     def _init(self, args: argparse.Namespace, log_level: str) -> InitSettings:
@@ -254,9 +274,61 @@ class CommandLine:
             parents=[common],
             help="list harness profiles and what they support",
         )
+        self._add_mcp(commands, configured, discovered)
         self._add_schedule(commands, configured, common)
         self._add_tray(commands, common)
         return parser
+
+    @staticmethod
+    def _add_mcp(
+        commands: argparse._SubParsersAction[argparse.ArgumentParser],
+        configured: argparse.ArgumentParser,
+        discovered: argparse.ArgumentParser,
+    ) -> None:
+        """Define ``mcp import``."""
+        mcp = commands.add_parser("mcp", help="manage MCP server definitions")
+        actions = mcp.add_subparsers(dest="action", required=True, metavar="ACTION")
+        imported = actions.add_parser(
+            "import",
+            parents=[configured, discovered],
+            help="copy an MCP server from a harness into a source library",
+        )
+        imported.add_argument("name", help="the server's name in the harness")
+        imported.add_argument(
+            "--from",
+            dest="origin",
+            required=True,
+            metavar="DESTINATION",
+            help="the configured destination whose harness has the server",
+        )
+        imported.add_argument(
+            "--into",
+            metavar="SOURCE",
+            help="the local source to write mcp/<name>.json into (default: the"
+            " only local source)",
+        )
+        imported.add_argument(
+            "--as",
+            dest="rename",
+            metavar="NAME",
+            help="name the library definition differently",
+        )
+        imported.add_argument(
+            "--secret",
+            action="append",
+            metavar="FIELD[=NAME]",
+            help="move a text field (url, env.API_KEY, headers.Authorization,"
+            " args.2) into this machine's secrets file and write ${secret:NAME}"
+            " in its place (repeatable)",
+        )
+        imported.add_argument(
+            "--force", action="store_true", help="replace an existing definition"
+        )
+        imported.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="print the definition without writing anything",
+        )
 
     @staticmethod
     def _add_tray(

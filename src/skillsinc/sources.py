@@ -27,6 +27,7 @@ from skillsinc.models import (
     valid_name,
 )
 from skillsinc.remote import RemoteCache
+from skillsinc.secrets import SecretStore
 
 logger = logging.getLogger(__name__)
 
@@ -86,9 +87,11 @@ class SourceReader:
         self,
         codec: FrontmatterCodec | None = None,
         remotes: RemoteCache | None = None,
+        secrets: SecretStore | None = None,
     ) -> None:
         self._codec = codec or FrontmatterCodec()
         self._remotes = remotes
+        self._secrets = secrets
         self._warnings: dict[str, str] = {}
 
     @property
@@ -125,7 +128,7 @@ class SourceReader:
                     items.extend(self._skills(source, directory))
                 elif kind is Kind.MCP:
                     items.extend(
-                        self._json_items(source, kind, directory, self._check_server)
+                        self._json_items(source, kind, directory, self.check_server)
                     )
                 elif kind is Kind.HOOK:
                     items.extend(
@@ -342,6 +345,8 @@ class SourceReader:
         except (UnicodeDecodeError, ValueError) as err:
             msg = f"{path}: invalid {JSON_LABELS[kind]} ({err})"
             raise SourceError(msg) from err
+        if kind is Kind.MCP:
+            value = self._resolve(source, value, path)
         check(value, path)
         document = Document(frontmatter=value, body="", raw=raw)
         return Customization(kind, name, source.name, document, path.name)
@@ -424,19 +429,20 @@ class SourceReader:
             msg = f"{path}: 'mcpServers' must be a JSON object"
             raise SourceError(msg)
         items: list[Customization] = []
-        for key, server in sorted(servers.items()):
+        for key, written in sorted(servers.items()):
             try:
                 name = self._name(key, path)
-                if not isinstance(server, dict):
+                if not isinstance(written, dict):
                     msg = f"{path}: MCP server '{name}' must be a JSON object"
                     raise SourceError(msg)  # noqa: TRY301 — recorded per item below
-                self._check_server(server, path)
+                raw = JsonDocument.dump(written)
+                server = self._resolve(source, written, path)
+                self.check_server(server, path)
             except SourceError as err:
                 items.append(
                     self._unreadable(source, Kind.MCP, key, f"{key}.json", err)
                 )
                 continue
-            raw = JsonDocument.dump(server)
             document = Document(frontmatter=server, body="", raw=raw)
             items.append(
                 Customization(Kind.MCP, name, source.name, document, f"{name}.json")
@@ -444,6 +450,33 @@ class SourceReader:
         return items
 
     # Internals
+
+    def _resolve(
+        self, source: SourceConfig, server: Frontmatter, path: Path
+    ) -> Frontmatter:
+        """Replace ``${secret:NAME}`` references with this machine's values.
+
+        The item's ``raw`` bytes keep the references, so a verbatim copy (the
+        ``generic`` profile) never holds a secret value. ``type`` may not hold
+        a reference, because messages about an unusable transport quote it.
+
+        Raises:
+            SourceError: If a referenced secret is not available here, or the
+                source is not trusted with secrets.
+        """
+        if self._secrets is None or not SecretStore.references(server):
+            return server
+        if SecretStore.references(server.get("type")):
+            msg = f"{path}: 'type' cannot hold a secret reference"
+            raise SourceError(msg)
+        if not source.secrets:
+            msg = (
+                f"{path}: source '{source.name}' may not use secrets; set"
+                f" sources.{source.name}.secrets to true if you trust it"
+            )
+            raise SourceError(msg)
+        resolved = self._secrets.resolve(server, path)
+        return resolved if isinstance(resolved, dict) else server
 
     def _parse(self, path: Path) -> Document:
         """Parse a Markdown file."""
@@ -484,7 +517,7 @@ class SourceReader:
             raise SourceError(msg)
 
     @staticmethod
-    def _check_server(server: Frontmatter, path: Path) -> None:
+    def check_server(server: Frontmatter, path: Path) -> None:
         """Require exactly one launch method: a ``command`` or a ``url``."""
         methods = [
             key

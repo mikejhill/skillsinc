@@ -394,6 +394,19 @@ class Profile(ABC):
         entry = EntryOutput(path, container, item.name, server)
         return Rendering(entries=(entry,), losses=tuple(losses))
 
+    def library_server(self, entry: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+        """Return the library definition of a server found in this harness as ``entry``.
+
+        Fields of the common ``mcpServers`` shape are kept; any other field goes
+        into ``profiles.<this profile>``, so syncing the definition back gives
+        this harness the same entry.
+        """
+        server = {key: value for key, value in entry.items() if key in SERVER_FIELDS}
+        extra = {key: value for key, value in entry.items() if key not in SERVER_FIELDS}
+        if extra:
+            server["profiles"] = {self.name: extra}
+        return server
+
     @classmethod
     def refuse_kind(cls, item: Customization, hint: str = "") -> Rendering:
         """Return the standard refusal for a kind this profile cannot hold."""
