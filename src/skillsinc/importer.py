@@ -118,7 +118,9 @@ class McpImporter:
             raise McpImportError(msg)
         target = library_target(source, name)
         relative = Path(source.layout[Kind.MCP])
-        if relative.is_absolute() or ".." in relative.parts:
+        if relative.anchor or any(
+            part == ".." or ":" in part for part in relative.parts
+        ):
             msg = f"source '{source.name}': layout.mcp must stay inside the library"
             raise McpImportError(msg)
         current = root

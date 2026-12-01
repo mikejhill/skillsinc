@@ -275,7 +275,7 @@ class TestImportRefusals:
         assert (linked, not_folder) == (1, 1)
         assert list(outside.iterdir()) == [], "Expected nothing written outside"
 
-    @pytest.mark.parametrize("layout", ["../escape", "/abs"])
+    @pytest.mark.parametrize("layout", ["../escape", "/abs", "C:/abs", "C:rel"])
     def test_layout_outside_the_library(self, sandbox: Sandbox, layout: str) -> None:
         """``layout.mcp`` that leaves the root is refused."""
         sandbox.root = sandbox.environment.home / ".claude"
@@ -290,7 +290,7 @@ class TestImportRefusals:
 
         status, _ = sandbox.run("mcp", "import", "home", "--from", "target")
 
-        assert status in {1, 2}, "Expected the escape refused"
+        assert status == 1, "Expected the escape refused"
 
     @pytest.mark.parametrize(
         ("document", "status"),
