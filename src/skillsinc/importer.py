@@ -154,9 +154,6 @@ class McpImporter:
         if target.parent.exists() and not target.parent.is_dir():
             msg = f"{target.parent} is not a directory"
             raise McpImportError(msg)
-        if not target.resolve().is_relative_to(root.resolve()):
-            msg = f"{target} is outside source '{source.name}'"
-            raise McpImportError(msg)  # pragma: no cover - the checks above refuse it
         return target
 
     @staticmethod
@@ -238,13 +235,11 @@ class McpImporter:
             with os.fdopen(descriptor, "wb") as handle:
                 handle.write(content)
             temporary.replace(target)
-        except BaseException as err:
+        except OSError as err:
             with contextlib.suppress(OSError):
                 temporary.unlink()
-            if isinstance(err, OSError):
-                msg = f"cannot write {target} ({err.strerror or err})"
-                raise McpImportError(msg) from err
-            raise
+            msg = f"cannot write {target} ({err.strerror or err})"
+            raise McpImportError(msg) from err
 
     @staticmethod
     def _destination(config: Config, name: str) -> DestinationConfig:
