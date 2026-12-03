@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -131,6 +132,34 @@ class TestSourceInclude:
         assert status == 0, output
         assert data["warnings"] == [
             "sources.library.include: 'skills/missing' matches no item in the source"
+        ]
+
+    @pytest.mark.parametrize("include", [None, ["*/*"]])
+    def test_empty_source_reads_silently(
+        self, sandbox: Sandbox, include: list[str] | None
+    ) -> None:
+        """A placeholder source with only ``.gitkeep`` gives no warning."""
+        for path in list(sandbox.library.iterdir()):
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+        (sandbox.library / ".gitkeep").write_text("", encoding="utf-8")
+        StateCase.configure(sandbox, include=include)
+
+        status, output = sandbox.run("plan", "--json")
+
+        assert status == 0, output
+        assert json.loads(output)["warnings"] == []
+
+    def test_empty_source_still_reports_named_selectors(self, sandbox: Sandbox) -> None:
+        """Only catch-all selectors are quiet; a named one still warns."""
+        for path in list(sandbox.library.iterdir()):
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+        StateCase.configure(sandbox, include=["*/*", "skills/*"])
+
+        status, output = sandbox.run("plan", "--json")
+
+        assert status == 0, output
+        assert json.loads(output)["warnings"] == [
+            "sources.library.include: 'skills/*' matches no item in the source"
         ]
 
     def test_disabled_overrides_include(self, sandbox: Sandbox) -> None:

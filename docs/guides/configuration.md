@@ -230,7 +230,7 @@ Starting with **0.6.0**, `sources.<name>.include` limits a source to the resourc
 
 Selectors use the same grammar as `disabled`: case-sensitive `kind/name` or `plugins/plugin/kind/name`, with glob patterns in any part. Everything the source holds is still read and validated, but resources left out behave exactly like resources deleted from the library: they are never delivered, and anything SkillSinc delivered from them before is removed on the next sync (edited output is released instead, as below). Widening the list delivers them again.
 
-A selector that matches nothing prints `warning: sources.<name>.include: '<selector>' matches no item in the source`, so a typo or an upstream rename is visible in `plan` and `sync`. An empty list is a configuration error. Precedence: the source's `include` decides what the source offers, routes then select from that, and `disabled` overrides both.
+A selector that matches nothing prints `warning: sources.<name>.include: '<selector>' matches no item in the source`, so a typo or an upstream rename is visible in `plan` and `sync`. The catch-all `*/*` (the default) never warns, so a placeholder source that holds nothing yet, such as a folder with only `.gitkeep`, reads silently. An empty list is a configuration error. Precedence: the source's `include` decides what the source offers, routes then select from that, and `disabled` overrides both.
 
 ### Rename resources
 
