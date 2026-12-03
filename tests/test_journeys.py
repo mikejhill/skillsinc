@@ -916,3 +916,62 @@ class TestApplication:
         assert '"github": {' in added, f"Expected the server added, got {added!r}"
         assert remove_status == 0, f"Expected removal to succeed, got {remove_status}"
         assert mcp_json.read_text(encoding="utf-8") == text, "Expected file restored"
+
+    def test_apm_package_syncs_into_claude_and_copilot(self, sandbox: Sandbox) -> None:
+        """An APM package's primitives, hooks, and servers sync; notices never fail."""
+        package = sandbox.environment.home / "package"
+        files = {
+            "apm.yml": (
+                "name: kit\nversion: 1.0.0\ndependencies:\n"
+                "  apm: [owner/other]\n  mcp:\n    - name: api\n"
+                "      registry: false\n      transport: stdio\n      command: api\n"
+            ),
+            ".apm/skills/review/SKILL.md": (
+                "---\nname: review\ndescription: Review\n---\nReview.\n"
+            ),
+            ".apm/hooks/done.json": json.dumps(
+                {
+                    "hooks": {
+                        "Stop": [{"hooks": [{"type": "command", "command": "true"}]}]
+                    }
+                }
+            ),
+        }
+        for relative, content in files.items():
+            path = package / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8", newline="\n")
+        claude = sandbox.environment.home / "claude"
+        copilot = sandbox.environment.home / "copilot"
+        sandbox.config_path.parent.mkdir(parents=True)
+        sandbox.config_path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "sources": {"kit": {"path": str(package), "format": "apm"}},
+                    "destinations": {
+                        "claude": {"profile": "claude", "path": str(claude)},
+                        "copilot": {"profile": "copilot", "path": str(copilot)},
+                    },
+                    "routes": [
+                        {"sources": ["kit"], "destinations": ["claude", "copilot"]}
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        status, output = sandbox.run("sync")
+
+        assert status == 0, f"Expected a successful sync, got {status}: {output}"
+        assert "source 'kit': apm.yml depends on APM package(s)" in output, output
+        assert (claude / "skills/review/SKILL.md").is_file(), output
+        assert json.loads((claude / "settings.json").read_text())["hooks"] == {
+            "Stop": [
+                {"hooks": [{"type": "command", "command": "true", "timeout": 600}]}
+            ]
+        }, output
+        assert json.loads((copilot / "hooks/done.json").read_text())["version"] == 1
+        assert json.loads((copilot / "mcp-config.json").read_text())["mcpServers"] == {
+            "api": {"command": "api"}
+        }, output

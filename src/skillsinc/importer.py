@@ -260,10 +260,13 @@ class McpImporter:
         """Return the local source to write into.
 
         Raises:
-            ConfigurationError: If it is missing, ambiguous, or a Git remote.
+            ConfigurationError: If it is missing, ambiguous, a Git remote, or an
+                APM package.
         """
         local = {
-            key: value for key, value in config.sources.items() if not value.remote
+            key: value
+            for key, value in config.sources.items()
+            if not value.remote and value.format == "library"
         }
         if name is None:
             if len(local) != 1:
@@ -280,6 +283,12 @@ class McpImporter:
             msg = (
                 f"source '{name}' is a Git remote, read from a cache; import into a"
                 " local source and push it yourself"
+            )
+            raise ConfigurationError(msg)
+        if source.format != "library":
+            msg = (
+                f"source '{name}' is an APM package, which reads servers from"
+                " apm.yml; import into a library source instead"
             )
             raise ConfigurationError(msg)
         return source

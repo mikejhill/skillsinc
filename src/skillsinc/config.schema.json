@@ -177,6 +177,17 @@
         "secrets": {
           "type": "boolean",
           "description": "Let this source's MCP servers use ${secret:NAME} values from this machine (default: true for a local path, false for a Git remote)."
+        },
+        "format": {
+          "enum": [
+            "library",
+            "apm"
+          ],
+          "description": "How the directory is laid out: a SkillSinc library (default) or one APM package (apm.yml, .apm/, a SKILL.md, a plugin, or skills/)."
+        },
+        "mcp": {
+          "type": "boolean",
+          "description": "Format apm only: turn the package's self-defined MCP servers into items (default: true for a local path, false for a Git remote)."
         }
       },
       "oneOf": [
@@ -253,6 +264,34 @@
                 ]
               }
             ]
+          }
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "format"
+            ],
+            "properties": {
+              "format": {
+                "const": "apm"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "layout"
+              ]
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "mcp"
+              ]
+            }
           }
         }
       ]

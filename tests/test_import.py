@@ -575,3 +575,34 @@ class TestImportRefusals:
 
         assert (ambiguous, remote, chosen) == (2, 2, 0)
         assert json.loads((other / "mcp/home.json").read_text("utf-8")) == HOME
+
+    def test_apm_sources_are_not_import_targets(
+        self, sandbox: Sandbox, tmp_path: Path
+    ) -> None:
+        """An APM package is skipped when choosing and refused with ``--into``."""
+        sandbox.root = sandbox.environment.home / ".claude"
+        package = tmp_path / "package"
+        package.mkdir()
+        config = {
+            "version": 1,
+            "sources": {
+                "library": {"path": sandbox.library.as_posix()},
+                "package": {"path": package.as_posix(), "format": "apm"},
+            },
+            "destinations": {
+                "target": {"profile": "claude", "path": sandbox.root.as_posix()}
+            },
+            "routes": [],
+        }
+        sandbox.config_path.parent.mkdir(parents=True, exist_ok=True)
+        sandbox.config_path.write_text(json.dumps(config), encoding="utf-8")
+        claude_json = sandbox.environment.home / ".claude.json"
+        claude_json.write_text(json.dumps({"mcpServers": {"home": HOME}}), "utf-8")
+        base = ("mcp", "import", "home", "--from", "target")
+
+        refused, output = sandbox.run(*base, "--into", "package")
+        chosen, _ = sandbox.run(*base)
+
+        assert (refused, chosen) == (2, 0), output
+        assert not (package / "mcp").exists()
+        assert (sandbox.library / "mcp/home.json").is_file()

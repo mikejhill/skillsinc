@@ -115,6 +115,8 @@ A library can also live in a Git repository, public or private. Name it instead 
 
 See [remote sources](https://github.com/mikejhill/skillsinc/blob/main/docs/guides/configuration.md#remote-sources).
 
+An [APM](https://github.com/microsoft/apm) package (`apm.yml` with `.apm/`, a `SKILL.md`, `skills/`, or a plugin) can be a source too: add `"format": "apm"` to a path or repository source (**requires 0.12.0 or later**). See [APM packages](https://github.com/mikejhill/skillsinc/blob/main/docs/guides/configuration.md#apm-packages).
+
 Instructions are scoped with Copilot's `applyTo` or Claude Code's `paths`; SkillSinc converts either for each harness. `INTENT.md`, `*.intent.md`, and hidden files are never distributed. A plugin's `skills/`, `agents/`, `commands/`, and `.mcp.json` are synced as skills, agents, prompts, and MCP servers; everything else in it (hooks, scripts, LSP servers) is reported as a loss. See [decision 0005](https://github.com/mikejhill/skillsinc/blob/main/docs/decisions/0005-plugins-expand-into-kinds.md).
 
 ## What each harness receives

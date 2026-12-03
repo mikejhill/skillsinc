@@ -29,6 +29,7 @@ graph LR
 | `sources`                     | Read a library completely, expanding plugins, or raise `SourceError`   |
 | `remote`                      | Refresh Git sources into last-known-good cached checkouts              |
 | `secrets`                     | Resolve `${secret:NAME}` in MCP servers from this machine's secrets    |
+| `apm`                         | Parse APM manifests, map their MCP servers, convert their hook files   |
 | `importer`                    | `mcp import`: read a harness's server back into a library definition   |
 | `frontmatter`                 | Split Markdown into YAML frontmatter and body; render it back          |
 | `profiles/*`                  | Per-harness layout and conversion; return files, blocks, and losses    |
