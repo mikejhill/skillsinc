@@ -22,6 +22,12 @@ from skillsinc.sources import SourceReader
 
 logger = logging.getLogger(__name__)
 
+
+def _selects_everything(pattern: str) -> bool:
+    """Return True if ``pattern`` holds only ``*`` and ``/``, so it matches any item."""
+    return set(pattern) <= {"*", "/"}
+
+
 WARNING_SAMPLE: Final = 5
 
 
@@ -241,7 +247,9 @@ class Planner:
         left out is planned exactly like one deleted from the library. Returns
         the items, the failures, and a warning per ``include`` selector or
         ``rename`` key that matches nothing, since a typo or an upstream
-        rename would otherwise change the result silently.
+        rename would otherwise change the result silently. A selector made
+        only of ``*`` and ``/`` (the default ``*/*``) cannot be a typo, so an
+        empty source, such as a placeholder folder, reads silently.
         """
         names = sorted({name for route in routes for name in route.sources})
         items: dict[str, tuple[Customization, ...]] = {}
@@ -263,7 +271,8 @@ class Planner:
                     " in the source",
                 )
                 for pattern in source.include
-                if not any(
+                if not _selects_everything(pattern)
+                and not any(
                     fnmatchcase(selector, pattern)
                     for item in found
                     for selector in item.selectors
