@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import re
+import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,6 +21,7 @@ import yaml
 from skillsinc.config import mask
 from skillsinc.exceptions import SourceError
 from skillsinc.models import JsonValue
+from skillsinc.profiles.hooks import OUTPUT_EVENTS
 
 MANIFEST: Final = "apm.yml"
 LOCKFILE: Final = "apm.lock.yaml"
@@ -267,8 +269,8 @@ class ApmManifest:
                 msg = f"{path}: top-level key(s) appear twice: {', '.join(repeated)}"
                 raise SourceError(msg)
             loaded = yaml.load(text, Loader=ManifestLoader)  # noqa: S506 - safe subclass
-        except (yaml.YAMLError, ValueError, TypeError) as err:
-            # Constructors raise ValueError for a bad tagged scalar (!!int x)
+        except (yaml.YAMLError, ValueError, TypeError, KeyError) as err:
+            # Constructors raise these for a bad tagged scalar (!!int x, !!bool x)
             msg = f"{path}: invalid YAML ({err})"
             raise SourceError(msg) from err
         if not _plain(loaded):
@@ -591,10 +593,21 @@ class ApmHooks:
                 raise SourceError(msg)
             converted[event] = cls._event(event, groups, found, path)
         result.hooks = {"version": 1, "hooks": converted}
+        protocol = sorted(
+            event
+            for event, entries in converted.items()
+            if isinstance(entries, list) and entries and event in OUTPUT_EVENTS
+        )
+        if protocol:
+            found["output"] = set(protocol)
         messages = {
             "strings": "drops bare-string hook entries for",
             "types": "drops hooks that are not commands for",
             "fields": "drops hook handler fields",
+            "output": (
+                "scripts written for Claude Code answer in its output JSON, which"
+                " Copilot CLI reads differently, for"
+            ),
         }
         result.losses = [
             f"{messages[key]}: {', '.join(sorted(names))}"
@@ -632,20 +645,7 @@ class ApmHooks:
             for key in COMMAND_FIELDS
             for text in _strings(entry.get(key))
         ]
-        found = sorted(
-            {match.group(1) for text in commands for match in RELATIVE.finditer(text)}
-            | {
-                match.group(0)
-                for text in commands
-                for match in PLUGIN_VARIABLE.finditer(text)
-            }
-            | {
-                word
-                for text in commands
-                for word in WORD.findall(text)
-                if self._packaged(word, roots)
-            }
-        )
+        found = package_files(commands, roots)
         if not found:
             return None
         return (
@@ -654,16 +654,6 @@ class ApmHooks:
         )
 
     # Internals
-
-    @staticmethod
-    def _packaged(word: str, roots: Sequence[Path]) -> bool:
-        """Return True if ``word`` names a file inside one of ``roots``."""
-        if word.startswith(("-", "$", "~")) or "://" in word:
-            return False
-        relative = Path(word)
-        if relative.is_absolute() or relative.drive or ".." in relative.parts:
-            return False
-        return any((root / relative).is_file() for root in roots)
 
     @staticmethod
     def _event(
@@ -690,6 +680,10 @@ class ApmHooks:
                 )
                 raise SourceError(msg)
             matcher = group.get("matcher")
+            if "matcher" in group and not isinstance(matcher, str):
+                # Dropping it would widen the hook to every tool
+                msg = f"{path}: hook event '{event}' has a matcher that is not text"
+                raise SourceError(msg)
             for handler in handlers:
                 entry = ApmHooks._entry(event, handler, found)
                 if entry is None:
@@ -735,3 +729,37 @@ def _strings(value: JsonValue) -> list[str]:
 def _values(value: JsonValue) -> list[JsonValue]:
     """Return the values of a JSON object, or nothing for anything else."""
     return list(value.values()) if isinstance(value, dict) else []
+
+
+def package_files(texts: Sequence[str], roots: Sequence[Path]) -> list[str]:
+    """Return the package files or plugin variables commands in ``texts`` use.
+
+    A ``./`` or ``../`` path or a plugin variable always counts. Any other
+    word, split as a shell would (quotes kept together) and also taken
+    whole, counts when it names a file under one of ``roots``.
+    """
+    found = {match.group(1) for text in texts for match in RELATIVE.finditer(text)}
+    found |= {
+        match.group(0) for text in texts for match in PLUGIN_VARIABLE.finditer(text)
+    }
+    for text in texts:
+        try:
+            words = shlex.split(text)
+        except ValueError:
+            words = []
+        found |= {
+            word
+            for word in {text, *words, *WORD.findall(text)}
+            if _packaged(word, roots)
+        }
+    return sorted(found)
+
+
+def _packaged(word: str, roots: Sequence[Path]) -> bool:
+    """Return True if ``word`` names a file inside one of ``roots``."""
+    if not word or word.startswith(("-", "$", "~")) or "://" in word:
+        return False
+    relative = Path(word)
+    if relative.is_absolute() or relative.drive or ".." in relative.parts:
+        return False
+    return any((root / relative).is_file() for root in roots)

@@ -13,7 +13,14 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Final
 
-from skillsinc.apm import LOCKFILE, MANIFEST, ApmHooks, ApmManifest, ApmServer
+from skillsinc.apm import (
+    LOCKFILE,
+    MANIFEST,
+    ApmHooks,
+    ApmManifest,
+    ApmServer,
+    package_files,
+)
 from skillsinc.config import SourceConfig
 from skillsinc.entries import JsonDocument
 from skillsinc.exceptions import FrontmatterError, SourceError
@@ -258,13 +265,13 @@ class SourceReader:
         root = source.path
         apm = root / APM_ROOT
         eligible = manifest is not None and (
-            apm.is_dir() or manifest.declares_dependencies
+            _probe(apm, folder=True) or manifest.declares_dependencies
         )
         plugin = next(
             (
                 path
                 for path in (root / APM_PLUGIN, root / PLUGIN_MANIFEST / APM_PLUGIN)
-                if path.is_file()
+                if _probe(path, folder=False)
             ),
             None,
         )
@@ -273,27 +280,26 @@ class SourceReader:
             return self._plugin(
                 source, root, self._apm_plugin_name(source, plugin), plugin
             )
-        if (root / "SKILL.md").is_file():
+        if _probe(root / "SKILL.md", folder=False):
             return [self._apm_skill(source, manifest)]
-        if skills.is_dir() and any(
-            (package / "SKILL.md").is_file()
+        if _probe(skills, folder=True) and any(
+            _probe(package / "SKILL.md", folder=False)
             and not self._excluded(source, package.name)
             for package in skills.iterdir()
         ):
             return self._skills(source, skills, bundled=True)
-        if apm.is_dir():
+        if _probe(apm, folder=True):
             return self._apm_layout(source, apm)
-        # iterdir, unlike glob, fails on an unreadable folder instead of
-        # reading as empty, which would remove the hooks synced before
-        if (root / "hooks").is_dir() and any(
+        if eligible:
+            # APM picks the manifest's package over a sibling hooks/ folder
+            return []
+        if _probe(root / "hooks", folder=True) and any(
             path.suffix == ".json"
-            and path.is_file()
+            and _probe(path, folder=False)
             and not self._excluded(source, path.name)
             for path in (root / "hooks").iterdir()
         ):
             return self._apm_hooks(source, root / "hooks")
-        if eligible:
-            return []
         msg = (
             f"{root} is not an APM package: it has no .apm/, SKILL.md, plugin.json,"
             " skills/, or hooks/, and no apm.yml dependencies"
@@ -306,10 +312,10 @@ class SourceReader:
         items: list[Customization] = []
         for kind in APM_KINDS:
             directory = apm / kind.value
-            if directory.is_dir():
+            if _probe(directory, folder=True):
                 items.extend(self._kind(laid_out, kind, directory))
         hooks = apm / Kind.HOOK.value
-        if hooks.is_dir():
+        if _probe(hooks, folder=True):
             items.extend(self._apm_hooks(source, hooks))
         return items
 
@@ -438,6 +444,20 @@ class SourceReader:
         """
         converted = ApmServer.convert(entry, path, secrets=source.secrets)
         name = self._name(converted.name, path)
+        launch = converted.server or {}
+        files = package_files(
+            [text for key in ("command", "args") for text in _texts(launch.get(key))],
+            (source.path,),
+        )
+        if files:
+            converted = replace(
+                converted,
+                server=None,
+                refusal=(
+                    f"runs {', '.join(files)} from inside its package; SkillSinc"
+                    " does not copy package files"
+                ),
+            )
         if converted.server is None:
             return Customization(
                 Kind.MCP,
@@ -1137,3 +1157,29 @@ class SourceReader:
             msg = f"invalid customization name '{name}': {path}"
             raise SourceError(msg)
         return name
+
+
+def _probe(path: Path, *, folder: bool) -> bool:
+    """Return True if ``path`` is a folder (or a file), False if it is absent.
+
+    ``Path.is_dir`` reads a permission error as "absent" on some Python
+    versions, which would turn an unreadable package into an empty one and
+    remove its synced output; any error but absence fails the read instead.
+
+    Raises:
+        OSError: If ``path`` exists but cannot be examined.
+    """
+    try:
+        mode = path.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISDIR(mode) if folder else stat.S_ISREG(mode)
+
+
+def _texts(value: JsonValue) -> list[str]:
+    """Return ``value`` as a list of strings: itself, or a list's strings."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, str)]
+    return []

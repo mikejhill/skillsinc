@@ -543,7 +543,13 @@ class TestHooks:
             },
         }, f"Got {item.document.frontmatter}"
         assert json.loads(item.document.raw) == item.document.frontmatter
-        assert (item.refusal, item.losses) == (None, ())
+        assert (item.refusal, item.losses) == (
+            None,
+            (
+                "scripts written for Claude Code answer in its output JSON, which"
+                " Copilot CLI reads differently, for: PostToolUse",
+            ),
+        )
         hooks = item.document.frontmatter["hooks"]
         assert isinstance(hooks, dict)
         assert ClaudeHooks.convert(hooks).events == {
@@ -930,10 +936,7 @@ class TestSecondReview:
         """A hooks folder that cannot be listed is a failed read, not an empty one."""
         root = _write(
             tmp_path / "pkg",
-            {
-                "apm.yml": _servers("    - io.example/server\n"),
-                "hooks/run.json": _hooks(CLAUDE_HOOK),
-            },
+            {"hooks/run.json": _hooks(CLAUDE_HOOK)},
         )
         hooks = root / "hooks"
         original = Path.iterdir
@@ -1164,3 +1167,141 @@ class TestSecondReview:
 
         assert b"${secret:TOKEN}" in items["mcp/api"].document.raw
         assert "only an installed plugin" in str(items["mcp/rooted"].refusal)
+
+
+class TestThirdReview:
+    """Probes that fail, eligibility order, protocol losses, and package files."""
+
+    def test_unexaminable_apm_folder_fails_the_source(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A permission error on a probe fails the read instead of emptying it."""
+        root = _write(
+            tmp_path / "pkg",
+            {".apm/agents/a.agent.md": "---\ndescription: A\n---\nA.\n"},
+        )
+        agents = root / ".apm/agents"
+        original = Path.stat
+
+        def fail(path: Path, *, follow_symlinks: bool = True) -> object:
+            if path == agents:
+                raise PermissionError(13, "denied", str(path))
+            return original(path, follow_symlinks=follow_symlinks)
+
+        monkeypatch.setattr(Path, "stat", fail)
+
+        with pytest.raises(SourceError, match="denied"):
+            _read(root)
+
+    def test_eligible_manifest_outranks_root_hooks(self, tmp_path: Path) -> None:
+        """A manifest with dependencies wins over a sibling ``hooks/``, as in APM."""
+        root = _write(
+            tmp_path / "pkg",
+            {
+                "apm.yml": _servers("    - io.example/server\n"),
+                "hooks/run.json": _hooks(CLAUDE_HOOK),
+            },
+        )
+
+        assert list(_read(root)) == ["mcp/server"]
+
+    @pytest.mark.parametrize(
+        ("command", "args"),
+        [("./bin/server", None), ("node", ["dist/index.js"]), ("bin/server", None)],
+    )
+    def test_servers_using_package_files_are_skipped(
+        self, tmp_path: Path, command: str, args: list[str] | None
+    ) -> None:
+        """A stdio server that runs a package file cannot run from a harness."""
+        entry = (
+            "    - name: s\n      registry: false\n      transport: stdio\n"
+            f"      command: {command}\n"
+            + (f"      args: {json.dumps(args)}\n" if args is not None else "")
+        )
+        root = _write(
+            tmp_path / "pkg",
+            {
+                "apm.yml": _servers(entry),
+                "bin/server": "x",
+                "dist/index.js": "x",
+            },
+        )
+
+        refusal = _read(root)["mcp/s"].refusal
+
+        assert refusal is not None
+        assert "does not copy package files" in refusal, refusal
+
+    def test_non_text_matcher_is_an_item_error(self, tmp_path: Path) -> None:
+        """A malformed matcher is not dropped, which would match every tool."""
+        value = {
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": ["Edit"],
+                        "hooks": [{"type": "command", "command": "x"}],
+                    }
+                ]
+            }
+        }
+        root = _write(tmp_path / "pkg", {"hooks/m.json": _hooks(value)})
+
+        error = _read(root)["hooks/m"].error
+
+        assert error is not None
+        assert "matcher that is not text" in error, error
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"type": "command", "command": 'python "scripts/check file.py"'},
+            {"type": "command", "command": "python 'scripts/check file.py"},
+        ],
+    )
+    def test_quoted_script_paths_are_refused(
+        self, tmp_path: Path, entry: dict[str, str]
+    ) -> None:
+        """Quoted paths with spaces are kept together when checked."""
+        value = {"hooks": {"Stop": [{"hooks": [entry]}]}}
+        root = _write(
+            tmp_path / "pkg",
+            {"hooks/q.json": _hooks(value), "scripts/check file.py": "x"},
+        )
+
+        refusal = _read(root)["hooks/q"].refusal
+
+        if "'" in entry["command"]:
+            # An unbalanced quote cannot be split; the plain words still count
+            assert refusal is None or "scripts" in refusal
+            return
+        assert refusal is not None
+        assert "scripts/check file.py" in refusal, refusal
+
+    def test_exec_argument_with_spaces_is_refused(self, tmp_path: Path) -> None:
+        """A structured argument is checked as one whole path."""
+        value = {
+            "version": 1,
+            "hooks": {"Stop": [{"exec": "python", "args": ["scripts/check file.py"]}]},
+        }
+        root = _write(
+            tmp_path / "pkg",
+            {"hooks/e.json": _hooks(value), "scripts/check file.py": "x"},
+        )
+
+        refusal = _read(root)["hooks/e"].refusal
+
+        assert refusal is not None
+        assert "scripts/check file.py" in refusal, refusal
+
+    def test_bad_tagged_boolean_fails_the_source(self, tmp_path: Path) -> None:
+        """``!!bool typo`` is a source error, never a crash."""
+        root = _write(
+            tmp_path / "pkg",
+            {
+                "apm.yml": MANIFEST + "x-a: !!bool typo\n",
+                "SKILL.md": SKILL.format(name="p"),
+            },
+        )
+
+        with pytest.raises(SourceError, match="invalid YAML"):
+            _read(root)
