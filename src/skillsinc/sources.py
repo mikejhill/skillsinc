@@ -307,7 +307,7 @@ class SourceReader:
             return source.path.name
         if remote.subdirectory:
             return remote.subdirectory.rsplit("/", 1)[-1]
-        tail = str(re.split(r"[/:]", remote.label.rstrip("/"))[-1])
+        tail = str(re.split(r"[/:\\]", remote.label.rstrip("/\\"))[-1])
         return tail.removesuffix(".git")
 
     def _apm_plugin_name(self, source: SourceConfig, manifest: Path) -> str:
