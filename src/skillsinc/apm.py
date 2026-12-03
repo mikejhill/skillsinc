@@ -529,16 +529,19 @@ class ApmServer:
         """Rewrite variable references as ``${secret:NAME}``."""
 
         def replace(value: JsonValue) -> JsonValue:
-            if isinstance(value, str):
-                return VARIABLE.sub(
-                    lambda match: f"${{secret:{match.group(1) or match.group(2)}}}",
-                    value,
-                )
+            # Launch fields hold only text, lists of text, and maps of text
             if isinstance(value, list):
                 return [replace(item) for item in value]
             if isinstance(value, dict):
                 return {key: replace(item) for key, item in value.items()}
-            return value
+            return (
+                VARIABLE.sub(
+                    lambda match: f"${{secret:{match.group(1) or match.group(2)}}}",
+                    value,
+                )
+                if isinstance(value, str)
+                else value
+            )
 
         return {
             key: replace(value) if key in SUBSTITUTED else value

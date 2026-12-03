@@ -297,7 +297,7 @@ class TestManifest:
                 "apm.yml": (
                     "name: pkg\nversion: v2\nx-team: core\nfuture: 1\n"
                     "scripts:\n  build: rm -rf /\ndependencies:\n"
-                    "  apm:\n    - git: owner/repo\n    - {}\n  lsp: [x]\n"
+                    "  apm:\n    - git: owner/repo\n    - {}\n    - 5\n  lsp: [x]\n"
                 ),
                 "SKILL.md": SKILL.format(name="pkg"),
             },
@@ -308,7 +308,9 @@ class TestManifest:
         notices = reader.notices["package"]
         assert notices[0] == "apm.yml version 'v2' is not a semantic version"
         assert notices[1] == "apm.yml has unknown key(s): future"
-        assert "owner/repo, an unnamed dependency" in notices[2], f"Got {notices[2]!r}"
+        assert "owner/repo, an unnamed dependency, an unnamed" in notices[2], (
+            f"Got {notices[2]!r}"
+        )
 
     def test_notices_reset_on_each_read(self, tmp_path: Path) -> None:
         """A fixed manifest stops producing notices."""
