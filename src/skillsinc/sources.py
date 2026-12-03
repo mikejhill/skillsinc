@@ -212,15 +212,33 @@ class SourceReader:
             if manifest.notices:
                 self._notices[source.name] = manifest.notices
             items.extend(self._apm_servers(source, manifest, path))
-        if source.mcp:
-            return items
-        reason = self._mcp_off(source)
-        return [
-            replace(item, refusal=reason, error=None)
-            if item.kind is Kind.MCP and item.refusal is None
-            else item
-            for item in items
-        ]
+        if not source.mcp:
+            reason = self._mcp_off(source)
+            items = [
+                replace(item, refusal=reason, error=None)
+                if item.kind is Kind.MCP and item.refusal is None
+                else item
+                for item in items
+            ]
+        return self._without_duplicate_skips(items)
+
+    @staticmethod
+    def _without_duplicate_skips(items: list[Customization]) -> list[Customization]:
+        """Drop skipped MCP placeholders whose name another item already has.
+
+        A skipped server syncs nothing, so it must not turn a name it shares
+        with another entry into a collision that blocks destinations.
+        """
+        kept: list[Customization] = []
+        taken = {item.selector for item in items if item.refusal is None}
+        for item in items:
+            skipped = item.kind is Kind.MCP and item.refusal is not None
+            if skipped and item.selector in taken:
+                continue
+            if skipped:
+                taken.add(item.selector)
+            kept.append(item)
+        return kept
 
     def _apm_primitives(
         self, source: SourceConfig, manifest: ApmManifest | None
@@ -257,10 +275,10 @@ class SourceReader:
         if skills.is_dir() and any(
             (package / "SKILL.md").is_file() for package in skills.iterdir()
         ):
-            return self._skills(source, skills)
+            return self._skills(source, skills, bundled=True)
         if apm.is_dir():
             return self._apm_layout(source, apm)
-        if (root / "hooks").is_dir():
+        if (root / "hooks").is_dir() and any((root / "hooks").glob("*.json")):
             return self._apm_hooks(source, root / "hooks")
         if eligible:
             return []
@@ -421,7 +439,14 @@ class SourceReader:
         server = self._resolve(source, converted.server, path)
         self.check_server(server, path)
         document = Document(frontmatter=server, body="", raw=raw)
-        return Customization(Kind.MCP, name, source.name, document, f"{name}.json")
+        return Customization(
+            Kind.MCP,
+            name,
+            source.name,
+            document,
+            f"{name}.json",
+            losses=converted.losses,
+        )
 
     @staticmethod
     def _mcp_off(source: SourceConfig) -> str:
@@ -432,11 +457,16 @@ class SourceReader:
 
     # Kinds
 
-    def _skills(self, source: SourceConfig, directory: Path) -> list[Customization]:
+    def _skills(
+        self, source: SourceConfig, directory: Path, *, bundled: bool = False
+    ) -> list[Customization]:
         """Read every ``<name>/SKILL.md`` package under ``directory``."""
         items: list[Customization] = []
         for package in sorted(directory.iterdir()):
             if not package.is_dir() or self._excluded(source, package.name):
+                continue
+            if bundled and not (package / "SKILL.md").is_file():
+                # An APM skill bundle may keep shared folders beside its skills
                 continue
             try:
                 items.append(self._skill(source, package))
@@ -695,7 +725,11 @@ class SourceReader:
                 )
         servers = root / PLUGIN_SERVERS
         if servers.is_file():
-            expanded.extend(self._plugin_servers(source, servers))
+            if source.format != "apm" or source.mcp:
+                expanded.extend(self._plugin_servers(source, servers))
+            else:
+                # Never parsed, so a broken server file cannot block the plugin
+                expanded.extend(self._plugin_server_names(source, servers))
         if not expanded:
             logger.warning("plugin '%s' has nothing SkillSinc can sync", plugin)
         losses: tuple[str, ...] = ()
@@ -743,6 +777,29 @@ class SourceReader:
                 Customization(Kind.MCP, name, source.name, document, f"{name}.json")
             )
         return items
+
+    def _plugin_server_names(
+        self, source: SourceConfig, path: Path
+    ) -> list[Customization]:
+        """Return a skipped placeholder per server a disabled ``.mcp.json`` names."""
+        try:
+            loaded = JsonDocument.load(path.read_bytes())
+        except (UnicodeDecodeError, ValueError):
+            return []
+        servers = loaded.get("mcpServers", loaded)
+        names = sorted(servers) if isinstance(servers, dict) else []
+        return [
+            Customization(
+                Kind.MCP,
+                name,
+                source.name,
+                UNREADABLE,
+                f"{name}.json",
+                refusal=self._mcp_off(source),
+            )
+            for name in names
+            if valid_name(name)
+        ]
 
     # Internals
 

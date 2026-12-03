@@ -49,9 +49,12 @@ MANIFEST_KEYS: Final = frozenset(
     }
 )
 VENDOR_KEY: Final = re.compile(r"^x-[a-z][a-z0-9-]*$")
+# semver.org's pattern: no leading zeros in numeric prerelease identifiers
+IDENTIFIER: Final = r"(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
 SEMVER: Final = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
-    r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
+    rf"(?:-{IDENTIFIER}(?:\.{IDENTIFIER})*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
 )
 
 # MCP servers (OpenAPM v0.1 section 4.2)
@@ -88,6 +91,8 @@ MODELED: Final = frozenset(
         "serverUrl",
     }
 )
+# SkillSinc's own server options, which a passthrough key must not set
+CONTROL: Final = frozenset({"profiles", "startupTimeoutSec", "toolTimeoutSec"})
 SUBSTITUTED: Final = ("env", "headers", "args", "url", "command")
 VARIABLE: Final = re.compile(
     r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}|<([A-Za-z_][A-Za-z0-9_]*)>"
@@ -98,11 +103,43 @@ PLACEHOLDER: Final = re.compile(r"\$\{[^}]*\}?")
 # Hooks: Claude Code's default command timeout, kept when converting
 CLAUDE_TIMEOUT: Final = 600
 HANDLER_FIELDS: Final = frozenset({"type", "command", "timeout"})
-COMMAND_FIELDS: Final = ("bash", "command", "powershell", "exec")
+COMMAND_FIELDS: Final = ("bash", "command", "powershell", "exec", "args")
 RELATIVE: Final = re.compile(r"(?:^|[\s\"'=(;&|])(\.{1,2}[\\/][^\s\"';&|)]*)")
 PLUGIN_VARIABLE: Final = re.compile(
     r"\$(?:\{CLAUDE_PLUGIN_\w+\}|CLAUDE_PLUGIN_\w+|\{user_config\.[^}]*\})"
 )
+
+
+class ManifestLoader(yaml.SafeLoader):
+    """YAML 1.2 core scalars: only true and false are booleans, and no dates.
+
+    PyYAML follows YAML 1.1, which reads ``off`` as false and ``2026-12-03``
+    as a date; an APM manifest means both as text.
+    """
+
+
+ManifestLoader.yaml_implicit_resolvers = {
+    first: [
+        (tag, pattern)
+        for tag, pattern in resolvers
+        if tag not in {"tag:yaml.org,2002:bool", "tag:yaml.org,2002:timestamp"}
+    ]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+ManifestLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:bool",
+    re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"),
+    list("tTfF"),
+)
+
+
+def _plain(value: object) -> bool:
+    """Return True if ``value`` is made only of JSON types."""
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and _plain(item) for key, item in value.items())
+    if isinstance(value, list):
+        return all(_plain(item) for item in value)
+    return value is None or isinstance(value, str | int | float | bool)
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,10 +219,13 @@ class ApmManifest:
             if repeated:
                 msg = f"{path}: top-level key(s) appear twice: {', '.join(repeated)}"
                 raise SourceError(msg)
-            loaded = yaml.safe_load(text)
+            loaded = yaml.load(text, Loader=ManifestLoader)  # noqa: S506 - safe subclass
         except yaml.YAMLError as err:
             msg = f"{path}: invalid YAML ({err})"
             raise SourceError(msg) from err
+        if not _plain(loaded):
+            msg = f"{path}: the manifest may hold only text, numbers, lists, and maps"
+            raise SourceError(msg)
         return {str(key): value for key, value in loaded.items()}
 
     @staticmethod
@@ -206,11 +246,12 @@ class ApmManifest:
         """Return ``dependencies.<key>`` as a list.
 
         Raises:
-            SourceError: If it is present but not a list.
+            SourceError: If it is present but not a list, including a blank
+                value, which would otherwise read as "no dependencies".
         """
-        value = dependencies.get(key)
-        if value is None:
+        if key not in dependencies:
             return []
+        value = dependencies[key]
         if not isinstance(value, list):
             msg = f"{path}: dependencies.{key} must be a list"
             raise SourceError(msg)
@@ -260,12 +301,18 @@ class ApmServer:
         if written.get("registry", True) is not False:
             return cls(name, refusal=cls._registry(str(written["name"])))
         server = cls._fields(name, written, path)
-        extra = sorted(key for key in written if key not in MODELED)
+        extra = sorted(key for key in written if key not in MODELED | CONTROL)
         server.update((key, written[key]) for key in extra)
+        reserved = sorted(key for key in written if key in CONTROL)
+        losses = (
+            (f"drops reserved server fields: {', '.join(reserved)}",)
+            if reserved
+            else ()
+        )
         refusal = cls._placeholders(server, secrets=secrets)
         if refusal is not None:
             return cls(name, refusal=refusal)
-        return cls(name, cls._substituted(server))
+        return cls(name, cls._substituted(server), losses=losses)
 
     @classmethod
     def label(cls, entry: object) -> str:
@@ -329,6 +376,11 @@ class ApmServer:
             server.update({"type": transport, "url": url})
             ApmServer._copy(server, written, "headers", where)
         tools = written.get("tools")
+        if "tools" in written and not (
+            isinstance(tools, list) and all(isinstance(tool, str) for tool in tools)
+        ):
+            msg = f"{where}: 'tools' must be a list of tool names"
+            raise SourceError(msg)
         if isinstance(tools, list) and tools != ["*"]:
             server["tools"] = tools
         return server

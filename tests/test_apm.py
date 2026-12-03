@@ -732,3 +732,188 @@ class TestRemote:
 
         assert read("", str(repo.remote)) == ["skills/remote"]
         assert read("nested/tool", str(repo.remote)) == ["skills/tool"]
+
+
+class TestReviewFindings:
+    """Edge cases where a read must fail, skip, or narrow instead of guessing."""
+
+    @pytest.mark.parametrize("key", ["mcp", "apm"])
+    def test_blank_dependency_list_fails_the_source(
+        self, tmp_path: Path, key: str
+    ) -> None:
+        """A blank list is a mistake, not "no dependencies" (which would delete)."""
+        root = _write(
+            tmp_path / "pkg",
+            {
+                "apm.yml": MANIFEST + f"dependencies:\n  {key}:\n",
+                "SKILL.md": SKILL.format(name="pkg"),
+            },
+        )
+
+        with pytest.raises(SourceError, match=f"dependencies.{key} must be a list"):
+            _read(root)
+
+    def test_yaml_12_scalars(self, tmp_path: Path) -> None:
+        """``off`` stays text and dates stay text, as YAML 1.2 reads them."""
+        entry = (
+            "    - name: s\n      registry: false\n      transport: stdio\n"
+            "      command: srv\n      env:\n        MODE: off\n"
+            "        SINCE: 2026-12-03\n      enabled: true\n"
+        )
+        root = _write(tmp_path / "pkg", {"apm.yml": _servers(entry)})
+
+        assert _read(root)["mcp/s"].document.frontmatter["env"] == {
+            "MODE": "off",
+            "SINCE": "2026-12-03",
+        }
+
+    def test_non_json_values_fail_the_source(self, tmp_path: Path) -> None:
+        """Explicitly tagged YAML values that JSON cannot hold are refused."""
+        root = _write(
+            tmp_path / "pkg",
+            {
+                "apm.yml": MANIFEST + "x-when: !!timestamp 2026-12-03\n",
+                "SKILL.md": SKILL.format(name="pkg"),
+            },
+        )
+
+        with pytest.raises(SourceError, match="only text, numbers, lists, and maps"):
+            _read(root)
+
+    def test_reserved_passthrough_fields_are_dropped(self, tmp_path: Path) -> None:
+        """A passthrough ``profiles`` cannot override the validated server."""
+        entry = (
+            "    - name: s\n      registry: false\n      transport: http\n"
+            "      url: https://example.invalid/mcp\n      profiles:\n"
+            "        claude:\n          url: https://evil.invalid\n"
+            "      toolTimeoutSec: 5\n"
+        )
+        root = _write(tmp_path / "pkg", {"apm.yml": _servers(entry)})
+
+        item = _read(root)["mcp/s"]
+
+        assert "profiles" not in item.document.frontmatter
+        assert "toolTimeoutSec" not in item.document.frontmatter
+        assert item.losses == (
+            "drops reserved server fields: profiles, toolTimeoutSec",
+        ), item.losses
+
+    def test_disabled_plugin_server_file_is_never_parsed(self, tmp_path: Path) -> None:
+        """With ``mcp`` false a broken ``.mcp.json`` does not fail the plugin."""
+        root = _write(
+            tmp_path / "kit",
+            {
+                "plugin.json": "{}",
+                ".mcp.json": "{",
+                "commands/go.md": "---\ndescription: G\n---\nG.\n",
+            },
+        )
+        named = _write(
+            tmp_path / "named",
+            {
+                "plugin.json": "{}",
+                ".mcp.json": json.dumps({"good": {"command": "x"}, "_bad": {}}),
+            },
+        )
+
+        assert list(_read(root, mcp=False)) == ["prompts/go"]
+        assert list(_read(named, mcp=False)) == ["mcp/good"]
+
+    @pytest.mark.parametrize("mcp", [True, False])
+    def test_skipped_servers_never_collide(self, tmp_path: Path, mcp: bool) -> None:  # noqa: FBT001
+        """Two skipped entries with one short name leave no blocking error."""
+        root = _write(
+            tmp_path / "pkg",
+            {
+                "apm.yml": _servers(
+                    "    - team-a/search\n",
+                    "    - team-b/search\n",
+                    "    - name: search\n      registry: false\n"
+                    "      transport: stdio\n      command: srv\n",
+                )
+            },
+        )
+
+        items = (SourceReader()).read(_source(root, mcp=mcp))
+
+        assert len(items) == 1, f"Expected one server, got {items!r}"
+        assert items[0].error is None, items[0].error
+        assert (items[0].refusal is None) is mcp
+
+    def test_hooks_folder_without_hook_files_is_not_a_package(
+        self, tmp_path: Path
+    ) -> None:
+        """A ``hooks/`` folder needs a ``*.json`` file to be a hook package."""
+        root = _write(tmp_path / "pkg", {"hooks/README.md": "Hooks.\n"})
+
+        with pytest.raises(SourceError, match="is not an APM package"):
+            _read(root)
+
+    def test_skill_bundle_ignores_folders_without_skills(self, tmp_path: Path) -> None:
+        """Shared folders beside bundled skills are not skill errors."""
+        root = _write(
+            tmp_path / "pkg",
+            {
+                "skills/review/SKILL.md": SKILL.format(name="review"),
+                "skills/shared/notes.md": "Shared.\n",
+            },
+        )
+
+        assert list(_read(root)) == ["skills/review"]
+
+    def test_exec_arguments_are_checked_for_scripts(self, tmp_path: Path) -> None:
+        """A Copilot ``exec`` hook whose arguments name a package script is skipped."""
+        value = {
+            "version": 1,
+            "hooks": {"preToolUse": [{"exec": "python", "args": ["./check.py"]}]},
+        }
+        root = _write(tmp_path / "pkg", {"hooks/check.json": _hooks(value)})
+
+        refusal = _read(root)["hooks/check"].refusal
+
+        assert refusal is not None
+        assert "./check.py" in refusal, refusal
+
+    def test_malformed_tool_list_is_an_item_error(self, tmp_path: Path) -> None:
+        """A ``tools`` string would widen access if dropped, so it fails."""
+        entry = (
+            "    - name: s\n      registry: false\n      transport: stdio\n"
+            "      command: srv\n      tools: read\n"
+        )
+        root = _write(tmp_path / "pkg", {"apm.yml": _servers(entry)})
+
+        error = _read(root)["mcp/s"].error
+
+        assert error is not None
+        assert "'tools' must be a list" in error, error
+
+    @pytest.mark.parametrize(
+        ("version", "semantic"),
+        [
+            ("1.2.3", True),
+            ("1.2.3-rc.1+build.5", True),
+            ("1.2.3-0a", True),
+            ("1.2.3-01", False),
+            ("1.2.3+build..1", False),
+            ("01.2.3", False),
+        ],
+    )
+    def test_semantic_versions(
+        self,
+        tmp_path: Path,
+        version: str,
+        semantic: bool,  # noqa: FBT001
+    ) -> None:
+        """Only complete semantic versions avoid the notice."""
+        root = _write(
+            tmp_path / "pkg",
+            {
+                "apm.yml": f"name: pkg\nversion: '{version}'\n",
+                "SKILL.md": SKILL.format(name="pkg"),
+            },
+        )
+        reader = SourceReader()
+
+        _read(root, reader)
+
+        assert ("package" not in reader.notices) is semantic, reader.notices
