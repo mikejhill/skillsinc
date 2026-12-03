@@ -144,7 +144,10 @@ class SourceReader:
         except (OSError, FrontmatterError) as err:
             msg = f"source '{source.name}': {err}"
             raise SourceError(msg) from err
-        items = self._check_unique(self._renamed(source, items))
+        items = self._renamed(source, items)
+        if source.format == "apm":
+            items = self._without_duplicate_skips(items)
+        items = self._check_unique(items)
         logger.debug("Read %d items from source %s", len(items), source.name)
         return tuple(sorted(items, key=lambda item: item.selector))
 
@@ -220,7 +223,7 @@ class SourceReader:
                 else item
                 for item in items
             ]
-        return self._without_duplicate_skips(items)
+        return items
 
     @staticmethod
     def _without_duplicate_skips(items: list[Customization]) -> list[Customization]:
@@ -273,12 +276,21 @@ class SourceReader:
         if (root / "SKILL.md").is_file():
             return [self._apm_skill(source, manifest)]
         if skills.is_dir() and any(
-            (package / "SKILL.md").is_file() for package in skills.iterdir()
+            (package / "SKILL.md").is_file()
+            and not self._excluded(source, package.name)
+            for package in skills.iterdir()
         ):
             return self._skills(source, skills, bundled=True)
         if apm.is_dir():
             return self._apm_layout(source, apm)
-        if (root / "hooks").is_dir() and any((root / "hooks").glob("*.json")):
+        # iterdir, unlike glob, fails on an unreadable folder instead of
+        # reading as empty, which would remove the hooks synced before
+        if (root / "hooks").is_dir() and any(
+            path.suffix == ".json"
+            and path.is_file()
+            and not self._excluded(source, path.name)
+            for path in (root / "hooks").iterdir()
+        ):
             return self._apm_hooks(source, root / "hooks")
         if eligible:
             return []
@@ -374,7 +386,7 @@ class SourceReader:
         self._check_hooks(hooks.hooks, path)
         if hooks.converted:
             raw = JsonDocument.dump(hooks.hooks)
-        refusal = hooks.refusal()
+        refusal = hooks.refusal((path.parent, source.path))
         if refusal is None and hooks.empty:
             refusal = "has no command hooks SkillSinc can carry"
         return Customization(
@@ -740,8 +752,8 @@ class SourceReader:
             replace(
                 item,
                 plugin=plugin,
-                losses=losses,
-                refusal=self._plugin_refusal(item),
+                losses=(*item.losses, *losses),
+                refusal=item.refusal or self._plugin_refusal(item),
             )
             for item in expanded
         ]
@@ -764,8 +776,21 @@ class SourceReader:
                 if not isinstance(written, dict):
                     msg = f"{path}: MCP server '{name}' must be a JSON object"
                     raise SourceError(msg)  # noqa: TRY301 — recorded per item below
-                raw = JsonDocument.dump(written)
-                server = self._resolve(source, written, path)
+                refusal, server = self._apm_variables(source, written)
+                if refusal is not None:
+                    items.append(
+                        Customization(
+                            Kind.MCP,
+                            name,
+                            source.name,
+                            UNREADABLE,
+                            f"{name}.json",
+                            refusal=refusal,
+                        )
+                    )
+                    continue
+                raw = JsonDocument.dump(server)
+                server = self._resolve(source, server, path)
                 self.check_server(server, path)
             except SourceError as err:
                 items.append(
@@ -777,6 +802,15 @@ class SourceReader:
                 Customization(Kind.MCP, name, source.name, document, f"{name}.json")
             )
         return items
+
+    @staticmethod
+    def _apm_variables(
+        source: SourceConfig, server: dict[str, JsonValue]
+    ) -> tuple[str | None, dict[str, JsonValue]]:
+        """Apply APM's variable rules to a plugin server in an APM package."""
+        if source.format != "apm":
+            return None, server
+        return ApmServer.variables(server, secrets=source.secrets)
 
     def _plugin_server_names(
         self, source: SourceConfig, path: Path

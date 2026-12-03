@@ -8,6 +8,7 @@ that are specific to APM; ``SourceReader`` finds the primitives.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -16,6 +17,7 @@ from typing import Final
 
 import yaml
 
+from skillsinc.config import mask
 from skillsinc.exceptions import SourceError
 from skillsinc.models import JsonValue
 
@@ -105,25 +107,45 @@ CLAUDE_TIMEOUT: Final = 600
 HANDLER_FIELDS: Final = frozenset({"type", "command", "timeout"})
 COMMAND_FIELDS: Final = ("bash", "command", "powershell", "exec", "args")
 RELATIVE: Final = re.compile(r"(?:^|[\s\"'=(;&|])(\.{1,2}[\\/][^\s\"';&|)]*)")
+WORD: Final = re.compile(r"[^\s\"';&|()<>]+")
 PLUGIN_VARIABLE: Final = re.compile(
     r"\$(?:\{CLAUDE_PLUGIN_\w+\}|CLAUDE_PLUGIN_\w+|\{user_config\.[^}]*\})"
 )
 
 
 class ManifestLoader(yaml.SafeLoader):
-    """YAML 1.2 core scalars: only true and false are booleans, and no dates.
+    """YAML 1.2 core schema scalars.
 
-    PyYAML follows YAML 1.1, which reads ``off`` as false and ``2026-12-03``
-    as a date; an APM manifest means both as text.
+    PyYAML follows YAML 1.1, which reads ``off`` as false, ``2026-12-03`` as
+    a date, ``12:30`` as the number 750, and ``010`` as 8; an APM manifest
+    means the first three as text and the last as 10.
     """
 
+    def construct_core_int(self, node: yaml.ScalarNode) -> int:
+        """Construct a YAML 1.2 integer: decimal, ``0o`` octal, or ``0x`` hex."""
+        value = str(self.construct_scalar(node))
+        if value.startswith("0o"):
+            return int(value[2:], 8)
+        if value.startswith("0x"):
+            return int(value[2:], 16)
+        return int(value, 10)
 
+    def construct_core_float(self, node: yaml.ScalarNode) -> float:
+        """Construct a YAML 1.2 float, including ``.inf`` and ``.nan``."""
+        value = str(self.construct_scalar(node)).lower()
+        return float(value.replace(".inf", "inf").replace(".nan", "nan"))
+
+
+CORE_TAGS: Final = frozenset(
+    {
+        "tag:yaml.org,2002:bool",
+        "tag:yaml.org,2002:int",
+        "tag:yaml.org,2002:float",
+        "tag:yaml.org,2002:timestamp",
+    }
+)
 ManifestLoader.yaml_implicit_resolvers = {
-    first: [
-        (tag, pattern)
-        for tag, pattern in resolvers
-        if tag not in {"tag:yaml.org,2002:bool", "tag:yaml.org,2002:timestamp"}
-    ]
+    first: [(tag, pattern) for tag, pattern in resolvers if tag not in CORE_TAGS]
     for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
 ManifestLoader.add_implicit_resolver(
@@ -131,15 +153,36 @@ ManifestLoader.add_implicit_resolver(
     re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"),
     list("tTfF"),
 )
+ManifestLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:int",
+    re.compile(r"^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$"),
+    list("-+0123456789"),
+)
+ManifestLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:float",
+    re.compile(
+        r"^(?:[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?"
+        r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$"
+    ),
+    list("-+.0123456789"),
+)
+ManifestLoader.add_constructor(
+    "tag:yaml.org,2002:int", ManifestLoader.construct_core_int
+)
+ManifestLoader.add_constructor(
+    "tag:yaml.org,2002:float", ManifestLoader.construct_core_float
+)
 
 
 def _plain(value: object) -> bool:
-    """Return True if ``value`` is made only of JSON types."""
+    """Return True if ``value`` is made only of JSON types (finite numbers)."""
     if isinstance(value, dict):
         return all(isinstance(key, str) and _plain(item) for key, item in value.items())
     if isinstance(value, list):
         return all(_plain(item) for item in value)
-    return value is None or isinstance(value, str | int | float | bool)
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return value is None or isinstance(value, str | int | bool)
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,7 +209,11 @@ class ApmManifest:
         Raises:
             SourceError: If the file is not a usable OpenAPM manifest.
         """
-        text = path.read_bytes().decode("utf-8", errors="replace")
+        try:
+            text = path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError as err:
+            msg = f"{path}: the manifest is not UTF-8 ({err.reason})"
+            raise SourceError(msg) from err
         data = cls._mapping(text, path)
         name, version = (cls._required(data, key, path) for key in ("name", "version"))
         notices: list[str] = []
@@ -220,7 +267,8 @@ class ApmManifest:
                 msg = f"{path}: top-level key(s) appear twice: {', '.join(repeated)}"
                 raise SourceError(msg)
             loaded = yaml.load(text, Loader=ManifestLoader)  # noqa: S506 - safe subclass
-        except yaml.YAMLError as err:
+        except (yaml.YAMLError, ValueError, TypeError) as err:
+            # Constructors raise ValueError for a bad tagged scalar (!!int x)
             msg = f"{path}: invalid YAML ({err})"
             raise SourceError(msg) from err
         if not _plain(loaded):
@@ -260,12 +308,14 @@ class ApmManifest:
 
     @staticmethod
     def _package(entry: object) -> str:
-        """Describe one ``dependencies.apm`` entry for a message."""
+        """Describe one ``dependencies.apm`` entry, hiding URL credentials."""
+        if isinstance(entry, str):
+            return mask(entry)
         if isinstance(entry, dict):
             for key in ("git", "path", "id", "name"):
                 if isinstance(entry.get(key), str):
-                    return str(entry[key])
-        return str(entry)
+                    return mask(str(entry[key]))
+        return "an unnamed dependency"
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,6 +363,23 @@ class ApmServer:
         if refusal is not None:
             return cls(name, refusal=refusal)
         return cls(name, cls._substituted(server), losses=losses)
+
+    @classmethod
+    def variables(
+        cls, server: dict[str, JsonValue], *, secrets: bool
+    ) -> tuple[str | None, dict[str, JsonValue]]:
+        """Apply APM's variable rules to a server from a package's plugin.
+
+        Return a refusal, or the server with variables as secret references.
+        A plugin variable is left alone for the plugin refusal to report.
+        """
+        texts = [text for key in SUBSTITUTED for text in _strings(server.get(key))]
+        if any(PLUGIN_VARIABLE.search(text) for text in texts):
+            return None, server
+        refusal = cls._placeholders(server, secrets=secrets)
+        if refusal is not None:
+            return refusal, server
+        return None, cls._substituted(server)
 
     @classmethod
     def label(cls, entry: object) -> str:
@@ -366,7 +433,7 @@ class ApmServer:
                 raise SourceError(msg)
             server["command"] = command
             if isinstance(args, list) and args:
-                server["args"] = args
+                server["args"] = ApmServer._arguments(args, where)
             ApmServer._copy(server, written, "env", where)
         else:
             url = written.get("url")
@@ -384,6 +451,21 @@ class ApmServer:
         if isinstance(tools, list) and tools != ["*"]:
             server["tools"] = tools
         return server
+
+    @staticmethod
+    def _arguments(args: list[JsonValue], where: str) -> list[JsonValue]:
+        """Return command-line arguments as text; numbers are written out.
+
+        Raises:
+            SourceError: If an argument is not text or a number.
+        """
+        words: list[JsonValue] = []
+        for arg in args:
+            if isinstance(arg, bool) or not isinstance(arg, str | int | float):
+                msg = f"{where}: each of 'args' must be text or a number"
+                raise SourceError(msg)
+            words.append(arg if isinstance(arg, str) else str(arg))
+        return words
 
     @staticmethod
     def _copy(
@@ -477,6 +559,8 @@ class ApmHooks:
     hooks: dict[str, JsonValue] = field(default_factory=dict)
     losses: list[str] = field(default_factory=list)
     converted: bool = False
+    disabled: bool = False
+    """The file sets ``disableAllHooks``, so none of its hooks may run."""
 
     @classmethod
     def convert(cls, value: Mapping[str, JsonValue], path: Path) -> ApmHooks:
@@ -486,13 +570,16 @@ class ApmHooks:
             SourceError: If the file is neither shape.
         """
         events = value.get("hooks")
+        disabled = value.get("disableAllHooks") is True
         if value.get("version") == 1 and not isinstance(value.get("version"), bool):
-            return cls(dict(value))
+            return cls(dict(value), disabled=disabled)
         if not isinstance(events, dict):
             msg = f'{path}: a hook file needs a "hooks" object'
             raise SourceError(msg)
-        result = cls(converted=True)
-        dropped = sorted(key for key in value if key != "hooks")
+        result = cls(converted=True, disabled=disabled)
+        dropped = sorted(
+            key for key in value if key not in {"hooks", "disableAllHooks"}
+        )
         found: dict[str, set[str]] = {"strings": set(), "types": set(), "fields": set()}
         converted: dict[str, JsonValue] = {}
         for event, groups in events.items():
@@ -523,12 +610,16 @@ class ApmHooks:
             isinstance(entries, list) and entries for entries in events.values()
         )
 
-    def refusal(self) -> str | None:
+    def refusal(self, roots: Sequence[Path] = ()) -> str | None:
         """Return why the hooks cannot run outside their package, if they cannot.
 
         SkillSinc does not copy hook scripts, so a command that runs a file by
         a path relative to the package, or by a plugin variable, would fail.
+        A word naming a file that exists under one of ``roots`` (the hook
+        file's folder and the package) counts too, with or without ``./``.
         """
+        if self.disabled:
+            return "sets disableAllHooks, so none of its hooks run"
         commands = [
             text
             for entries in _values(self.hooks.get("hooks"))
@@ -545,6 +636,12 @@ class ApmHooks:
                 for text in commands
                 for match in PLUGIN_VARIABLE.finditer(text)
             }
+            | {
+                word
+                for text in commands
+                for word in WORD.findall(text)
+                if self._packaged(word, roots)
+            }
         )
         if not found:
             return None
@@ -554,6 +651,16 @@ class ApmHooks:
         )
 
     # Internals
+
+    @staticmethod
+    def _packaged(word: str, roots: Sequence[Path]) -> bool:
+        """Return True if ``word`` names a file inside one of ``roots``."""
+        if word.startswith(("-", "$", "~")) or "://" in word:
+            return False
+        relative = Path(word)
+        if relative.is_absolute() or relative.drive or ".." in relative.parts:
+            return False
+        return any((root / relative).is_file() for root in roots)
 
     @staticmethod
     def _event(

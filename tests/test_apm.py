@@ -308,7 +308,7 @@ class TestManifest:
         notices = reader.notices["package"]
         assert notices[0] == "apm.yml version 'v2' is not a semantic version"
         assert notices[1] == "apm.yml has unknown key(s): future"
-        assert "owner/repo, {}" in notices[2], f"Got {notices[2]!r}"
+        assert "owner/repo, an unnamed dependency" in notices[2], f"Got {notices[2]!r}"
 
     def test_notices_reset_on_each_read(self, tmp_path: Path) -> None:
         """A fixed manifest stops producing notices."""
@@ -368,7 +368,7 @@ class TestServers:
         search = items["mcp/search"]
         assert search.document.frontmatter == {
             "command": "search-server",
-            "args": ["--port", 3000],
+            "args": ["--port", "3000"],
             "env": {"API_TOKEN": "s1", "MODE": "fast"},
             "oauth": {"port": 1},
         }, f"Got {search.document.frontmatter}"
@@ -917,3 +917,248 @@ class TestReviewFindings:
         _read(root, reader)
 
         assert ("package" not in reader.notices) is semantic, reader.notices
+
+
+class TestSecondReview:
+    """Reads that must fail, skip, or stay text rather than change output."""
+
+    def test_unreadable_hooks_folder_fails_the_source(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A hooks folder that cannot be listed is a failed read, not an empty one."""
+        root = _write(
+            tmp_path / "pkg",
+            {
+                "apm.yml": _servers("    - io.example/server\n"),
+                "hooks/run.json": _hooks(CLAUDE_HOOK),
+            },
+        )
+        hooks = root / "hooks"
+        original = Path.iterdir
+
+        def fail(path: Path) -> object:
+            if path == hooks:
+                raise PermissionError(13, "denied", str(path))
+            return original(path)
+
+        monkeypatch.setattr(Path, "iterdir", fail)
+
+        with pytest.raises(SourceError, match="denied"):
+            _read(root)
+
+    @pytest.mark.parametrize("version", [None, 1])
+    def test_disabled_hook_file_is_skipped(
+        self, tmp_path: Path, version: int | None
+    ) -> None:
+        """``disableAllHooks`` never turns into active hooks."""
+        value: dict[str, object] = {"disableAllHooks": True, **CLAUDE_HOOK}
+        if version is not None:
+            value = {
+                "version": 1,
+                "disableAllHooks": True,
+                "hooks": {"Stop": [{"bash": "true"}]},
+            }
+        root = _write(tmp_path / "pkg", {"hooks/off.json": _hooks(value)})
+
+        item = _read(root)["hooks/off"]
+
+        assert item.refusal == "sets disableAllHooks, so none of its hooks run"
+        assert not any("disableAllHooks" in loss for loss in item.losses)
+
+    @pytest.mark.parametrize("value", [".nan", ".inf", "-.Inf"])
+    def test_non_finite_numbers_fail_the_source(
+        self, tmp_path: Path, value: str
+    ) -> None:
+        """JSON has no NaN or infinity, so the manifest is refused."""
+        root = _write(
+            tmp_path / "pkg",
+            {
+                "apm.yml": MANIFEST + f"x-limit: {value}\n",
+                "SKILL.md": SKILL.format(name="pkg"),
+            },
+        )
+
+        with pytest.raises(SourceError, match="only text, numbers"):
+            _read(root)
+
+    def test_yaml_12_numbers(self, tmp_path: Path) -> None:
+        """Sexagesimal stays text; leading zeros, octal, hex, floats follow 1.2."""
+        entry = (
+            "    - name: s\n      registry: false\n      transport: stdio\n"
+            "      command: srv\n      args: [010, 0o17, 0x1F, 1.5e1, -2]\n"
+            "      env:\n        START: 12:30\n"
+        )
+        root = _write(tmp_path / "pkg", {"apm.yml": _servers(entry)})
+
+        server = _read(root)["mcp/s"].document.frontmatter
+
+        assert server["args"] == ["10", "15", "31", "15.0", "-2"], server
+        assert server["env"] == {"START": "12:30"}, server
+
+    @pytest.mark.parametrize("text", ["x-a: !!int typo\n", "x-a: !!float x\n"])
+    def test_bad_tagged_scalars_fail_the_source(
+        self, tmp_path: Path, text: str
+    ) -> None:
+        """A constructor error is a source error, never a crash."""
+        root = _write(
+            tmp_path / "pkg",
+            {"apm.yml": MANIFEST + text, "SKILL.md": SKILL.format(name="pkg")},
+        )
+
+        with pytest.raises(SourceError, match="invalid YAML"):
+            _read(root)
+
+    def test_manifest_must_be_utf8(self, tmp_path: Path) -> None:
+        """Invalid UTF-8 fails rather than renaming the package."""
+        root = _write(tmp_path / "pkg", {"SKILL.md": SKILL.format(name="pkg")})
+        (root / "apm.yml").write_bytes(b"name: pk\xffg\nversion: 1.0.0\n")
+
+        with pytest.raises(SourceError, match="not UTF-8"):
+            _read(root)
+
+    def test_dependency_credentials_are_masked(self, tmp_path: Path) -> None:
+        """Notices never print a token from a dependency URL."""
+        root = _write(
+            tmp_path / "pkg",
+            {
+                "apm.yml": MANIFEST + "dependencies:\n  apm:\n"
+                "    - https://TOKEN@example.invalid/o/r.git\n"
+                "    - git: https://user:pw@example.invalid/o/s.git\n",
+                "SKILL.md": SKILL.format(name="pkg"),
+            },
+        )
+        reader = SourceReader()
+
+        _read(root, reader)
+
+        notice = reader.notices["package"][0]
+        assert "TOKEN" not in notice
+        assert "pw" not in notice
+        assert "https://***@example.invalid/o/r.git" in notice, notice
+
+    @pytest.mark.parametrize("arg", ["true", "[a]", "{a: b}", "null"])
+    def test_unusable_arguments_are_item_errors(self, tmp_path: Path, arg: str) -> None:
+        """Arguments must be text or numbers."""
+        entry = (
+            "    - name: s\n      registry: false\n      transport: stdio\n"
+            f"      command: srv\n      args: [{arg}]\n"
+        )
+        root = _write(tmp_path / "pkg", {"apm.yml": _servers(entry)})
+
+        error = _read(root)["mcp/s"].error
+
+        assert error is not None
+        assert "each of 'args' must be text or a number" in error, error
+
+    @pytest.mark.parametrize(
+        ("command", "files"),
+        [
+            ("python scripts/check.py", {"scripts/check.py": "x"}),
+            ("bash check.sh", {"hooks/check.sh": "x"}),
+        ],
+    )
+    def test_bare_script_paths_are_refused(
+        self, tmp_path: Path, command: str, files: dict[str, str]
+    ) -> None:
+        """A word naming a package file needs that file, so the hook is skipped."""
+        value = {
+            "hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}
+        }
+        root = _write(tmp_path / "pkg", {"hooks/run.json": _hooks(value), **files})
+
+        refusal = _read(root)["hooks/run"].refusal
+
+        assert refusal is not None
+        assert "does not copy hook scripts" in refusal, refusal
+
+    def test_commands_naming_no_package_file_are_kept(self, tmp_path: Path) -> None:
+        """Absolute paths, variables, options, and URLs are not package files."""
+        command = "python -m tool $HOME/x ~/y /usr/bin/z https://a/b ../../etc"
+        value = {
+            "hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}
+        }
+        root = _write(tmp_path / "pkg", {".apm/hooks/run.json": _hooks(value)})
+
+        refusal = _read(root)["hooks/run"].refusal
+
+        assert refusal is not None
+        assert refusal.startswith("runs ../../etc "), refusal
+
+    def test_skipped_names_dedupe_after_renames(self, tmp_path: Path) -> None:
+        """A rename onto a skipped entry's name leaves no blocking collision."""
+        root = _write(
+            tmp_path / "pkg",
+            {
+                "apm.yml": _servers(
+                    "    - io.example/search\n",
+                    "    - name: local\n      registry: false\n"
+                    "      transport: stdio\n      command: srv\n",
+                )
+            },
+        )
+
+        items = SourceReader().read(_source(root, rename={"mcp/local": "search"}))
+
+        assert [(item.selector, item.error, item.refusal) for item in items] == [
+            ("mcp/search", None, None)
+        ], items
+
+    def test_excluded_skill_folders_do_not_pick_the_shape(self, tmp_path: Path) -> None:
+        """An excluded ``skills/.example`` does not hide ``.apm/`` primitives."""
+        root = _write(
+            tmp_path / "pkg",
+            {
+                "skills/.example/SKILL.md": SKILL.format(name="example"),
+                ".apm/agents/a.agent.md": "---\ndescription: A\n---\nA.\n",
+            },
+        )
+
+        assert list(_read(root)) == ["agents/a"]
+
+    @pytest.mark.parametrize(
+        ("secrets", "header", "expected"),
+        [
+            (False, "${env:TOKEN}", "uses variable(s) TOKEN"),
+            (True, "${input:token}", "cannot resolve"),
+        ],
+    )
+    def test_plugin_servers_follow_apm_variable_rules(
+        self,
+        tmp_path: Path,
+        secrets: bool,  # noqa: FBT001
+        header: str,
+        expected: str,
+    ) -> None:
+        """A package plugin's ``.mcp.json`` gets the same checks as ``apm.yml``."""
+        server = {"url": "https://example.invalid", "headers": {"A": header}}
+        root = _write(
+            tmp_path / "kit",
+            {"plugin.json": "{}", ".mcp.json": json.dumps({"api": server})},
+        )
+
+        refusal = _read(root, secrets=secrets)["mcp/api"].refusal
+
+        assert refusal is not None
+        assert expected in refusal, refusal
+
+    def test_plugin_server_variables_become_secrets(self, tmp_path: Path) -> None:
+        """With secrets allowed, a plugin's ``${VAR}`` refers to a machine secret."""
+        server = {
+            "command": "srv",
+            "env": {"K": "${TOKEN}"},
+            "x": "${CLAUDE_PLUGIN_ROOT}",
+        }
+        root = _write(
+            tmp_path / "kit",
+            {
+                "plugin.json": "{}",
+                ".mcp.json": json.dumps(
+                    {"api": server, "rooted": {"command": "${CLAUDE_PLUGIN_ROOT}/s"}}
+                ),
+            },
+        )
+
+        items = _read(root, secrets=True)
+
+        assert b"${secret:TOKEN}" in items["mcp/api"].document.raw
+        assert "only an installed plugin" in str(items["mcp/rooted"].refusal)
