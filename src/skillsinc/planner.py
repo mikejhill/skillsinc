@@ -110,6 +110,12 @@ class Planner:
             },
             warnings=(
                 *(warning for name, warning in unmatched if name in used),
+                *(
+                    f"source '{name}': {notice}"
+                    for name, notices in self._reader.notices.items()
+                    if name in used
+                    for notice in notices
+                ),
                 *self._duplicates(plans),
                 *unknown,
             ),

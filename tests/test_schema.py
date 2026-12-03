@@ -106,6 +106,16 @@ class TestBundledSchema:
             {"version": 1, "profiles": {"p": {"when": {"host": "x1"}}}},
             {"version": 1, "profiles": {"p": {"default": "no"}}},
             {"version": 1, "profiles": {"p": {"colour": "red"}}},
+            {"version": 1, "sources": {"a": {"path": "x", "format": "npm"}}},
+            {"version": 1, "sources": {"a": {"path": "x", "mcp": True}}},
+            {
+                "version": 1,
+                "sources": {"a": {"path": "x", "format": "library", "mcp": True}},
+            },
+            {
+                "version": 1,
+                "sources": {"a": {"path": "x", "format": "apm", "layout": {}}},
+            },
             {
                 "version": 1,
                 "sources": {"a": {"path": "x"}},
@@ -133,6 +143,11 @@ class TestBundledSchema:
             {"version": 1, "sources": {"a": {"github": "o/r", "refresh": " 15m "}}},
             {"version": 1, "sources": {"a": {"git": "https://h/r.git", "ref": "v1"}}},
             {"version": 1, "sources": {"a": {"github": "o/r", "refresh": "0:15"}}},
+            {"version": 1, "sources": {"a": {"path": "x", "format": "library"}}},
+            {
+                "version": 1,
+                "sources": {"a": {"github": "o/r", "format": "apm", "mcp": True}},
+            },
             {
                 "version": 1,
                 "sources": {

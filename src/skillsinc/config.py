@@ -37,6 +37,7 @@ COMMIT: Final = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 USERINFO: Final = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/@\s]*)@")
 SSH_SCHEMES: Final = frozenset({"ssh://", "git+ssh://", "ssh+git://"})
 LOCATIONS: Final = ("path", "github", "git")
+FORMATS: Final = ("library", "apm")
 TOML_RETIRED: Final = (
     "TOML configuration is no longer read; rewrite it as config.json, see"
     " https://github.com/mikejhill/skillsinc/blob/main/docs/guides/configuration.md"
@@ -104,9 +105,13 @@ class SourceConfig:
     include: tuple[str, ...] = ALL_ITEMS
     """Selectors of the items this source offers; everything else is left out."""
     rename: Mapping[str, str] = field(default_factory=dict[str, str])
+    """New names by exact selector, applied before every other selector."""
     secrets: bool = True
     """Whether MCP servers may use this machine's ``${secret:NAME}`` values."""
-    """New names by exact selector, applied before every other selector."""
+    format: str = "library"
+    """How the directory is laid out: a SkillSinc library or an APM package."""
+    mcp: bool = True
+    """Whether an APM package's MCP servers become items (decision 0030)."""
 
     def includes(self, item: Customization) -> bool:
         """Return True if ``item`` matches one of the source's ``include`` selectors."""
@@ -398,7 +403,15 @@ class ConfigLoader:
         if raw is not None and remote is not None:
             msg = f"sources.{name} needs exactly one of {', '.join(LOCATIONS)}"
             raise ConfigurationError(msg)
-        layout, plugins = self._layout(table.table("layout"))
+        source_format, mcp = self._format(name, table, local=remote is None)
+        layout_table = table.table("layout")
+        if source_format == "apm" and layout_table is not None:
+            msg = (
+                f"sources.{name}.layout does not apply to format 'apm', whose"
+                " layout is fixed; use format 'library' with a layout instead"
+            )
+            raise ConfigurationError(msg)
+        layout, plugins = self._layout(layout_table)
         exclude = table.strings("exclude", DEFAULT_EXCLUDE)
         include = self._selectors(name, table, "include", ALL_ITEMS)
         if not include:
@@ -426,7 +439,24 @@ class ConfigLoader:
             include,
             rename,
             secrets,
+            source_format,
+            mcp,
         )
+
+    @staticmethod
+    def _format(name: str, table: Table, *, local: bool) -> tuple[str, bool]:
+        """Return the source's ``format`` and whether its APM MCP servers sync."""
+        source_format = table.string("format", "library") or "library"
+        if source_format not in FORMATS:
+            msg = (
+                f"sources.{name}.format: expected one of {', '.join(FORMATS)},"
+                f" got {source_format!r}"
+            )
+            raise ConfigurationError(msg)
+        if source_format != "apm" and table.value("mcp") is not None:
+            msg = f"sources.{name}.mcp applies only to format 'apm'"
+            raise ConfigurationError(msg)
+        return source_format, table.boolean("mcp", default=local)
 
     @classmethod
     def _remote(cls, name: str, table: Table) -> RemoteConfig | None:

@@ -106,6 +106,8 @@ Optional. A directory, relative to the file, that makes this a [project configur
 | `rename`   | no       | `{}`                                                                                  | New item names by exact selector; see below                           |
 | `secrets`  | no       | `true` for `path`, `false` for `github`/`git`                                         | Let MCP servers use [this machine's secrets](#mcp-server-secrets)     |
 | `layout`   | no       | `skills`, `instructions`, `agents`, `prompts`, `mcp`, `resources`, `hooks`, `plugins` | Object mapping a kind (or `plugins`) to its subdirectory              |
+| `format`   | no       | `"library"`                                                                           | `"apm"` reads the directory as one [APM package](#apm-packages)       |
+| `mcp`      | no       | `true` for `path`, `false` for `github`/`git`                                         | Format `apm` only: sync the package's MCP servers                     |
 
 A missing kind directory means the library has none of that kind. Each `plugins/<plugin>/` directory is expanded into the kinds above ([decision 0005](../decisions/0005-plugins-expand-into-kinds.md)); a plugin manifest that names a different plugin or relocates `skills`, `agents`, `commands`, or `mcpServers` fails the source, as does a missing library directory.
 
@@ -149,6 +151,38 @@ Starting with **0.5.0**, a source can name a Git repository instead of a local d
 **Failures.** A failed refresh never deletes anything. When a checkout is cached, the source is read from that last good commit and the run continues; the report prints a `warning:` line (JSON: `source_warnings`) and the run exits 1, so the scheduler's last result and the sync log show the problem. Without any cached checkout, the source fails like a missing directory and its destinations stay unchanged. `skillsinc status` shows each remote's commit, last check, last success, consecutive failures, and the last error with a remedy. GitHub reports a private repository the credentials cannot see as "repository not found"; SkillSinc treats that as an authentication problem.
 
 Deleting `$XDG_STATE_HOME/skillsinc/remotes/` is safe; the next run fetches again. Versions through 0.4.x reject `github` and `git`.
+
+### APM packages
+
+Starting with **0.12.0**, `"format": "apm"` reads a source as one [APM](https://github.com/microsoft/apm) package instead of a SkillSinc library ([decision 0030](../decisions/0030-apm-sources.md)). It works with `path`, `github`, and `git`; nothing runs the `apm` CLI.
+
+```jsonc
+"sources": {
+  "sample": { "github": "microsoft/apm-sample-package", "format": "apm" },
+  "tools": {
+    "github": "acme/agent-tools",
+    "format": "apm",
+    "mcp": true,       // sync the servers in apm.yml (they run on harness start)
+    "secrets": true,   // let ${VAR} in them read this machine's secrets
+  },
+}
+```
+
+SkillSinc picks the package shape APM would, and reads only that one:
+
+| Shape                                                           | Read as                                                     |
+| --------------------------------------------------------------- | ----------------------------------------------------------- |
+| `plugin.json` or `.claude-plugin/plugin.json`                   | One plugin, unless `apm.yml` has `.apm/` or dependencies    |
+| `SKILL.md` at the root                                          | One skill, named by `apm.yml` `name` or else the folder     |
+| `skills/<name>/SKILL.md`                                        | Skills                                                      |
+| `.apm/skills`, `instructions`, `agents`, `prompts`, `hooks`     | Those kinds                                                 |
+| `hooks/*.json` only                                             | Hooks                                                       |
+| `apm.yml` with `dependencies.mcp` only                          | MCP servers only                                            |
+
+- **`apm.yml`.** Optional, except for a package of MCP servers only. A manifest that is not a YAML mapping, uses anchors or aliases, repeats a top-level key, or lacks a quoted `name` or `version` fails the source. Unknown keys, a version that is not semantic, and `dependencies.apm` print `warning:` lines without failing the run: dependencies are not resolved, so add each as its own source. `scripts`, `targets`, `devDependencies`, `lsp`, and other settings are ignored and never run.
+- **MCP servers.** Each `dependencies.mcp` entry with `registry: false` becomes an MCP server named by the last `/` part of `name`: `stdio` gives `command`, `args`, and `env`; `http`, `streamable-http`, and `sse` give `type`, `url`, and `headers`. Registry entries are skipped. `${VAR}`, `${env:VAR}`, and `<VAR>` become `${secret:VAR}` ([secrets](#mcp-server-secrets)), which requires `secrets: true`; the value comes from the secrets file or `SKILLSINC_SECRET_VAR`, not from `VAR`. A server with `${input:...}` or another placeholder is skipped. With `mcp` false, every server in the package is skipped, including a plugin's `.mcp.json`.
+- **Hooks.** APM hook files in Claude Code's shape become Copilot CLI hook files (one entry per command, same event names, Claude's 600-second default timeout); `"version": 1` files are kept as written. A hook that runs a script by a path inside the package (`./scripts/x.sh`) or through `${CLAUDE_PLUGIN_ROOT}` is skipped, because scripts are not copied.
+- `include`, `disabled`, `rename`, `exclude`, `ref`, `subdirectory`, and `refresh` work as for any source; `layout` is refused.
 
 ## `destinations.<name>`
 
