@@ -21,6 +21,8 @@ jobs:
       && github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Holds RELEASE_APP_PRIVATE_KEY; its branch policy releases it only to runs on main.
+    environment: main
     permissions:
       actions: write
       contents: write
@@ -44,6 +46,16 @@ jobs:
           const { ReleaseBoundary } = require('./scripts/release_boundary.cjs');
           await ReleaseBoundary.context({github, context, core});
       name: Require unchanged reviewed main before writer calls
+    # Release identity: the owner's release App, so release PR events start every check.
+    - id: app-token
+      if: vars.RELEASE_APP_CLIENT_ID != ''
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+        private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        permission-contents: write
+        permission-pull-requests: write
+        permission-issues: write
     - name: Install integrity-locked release tool without package scripts
       run: npm ci --prefix .github/release-tools --ignore-scripts --no-audit --no-fund
     - name: Tag a merged version PR
@@ -55,8 +67,10 @@ jobs:
       run: node .github/release-tools/node_modules/release-please/build/src/bin/release-please.js release-pr --token="$TOKEN"
         --repo-url="$GITHUB_REPOSITORY" --target-branch=main
       env:
-        TOKEN: ${{ github.token }}
-    - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+    # Fallback while the App is not configured; App-opened PRs run their checks.
+    - if: steps.app-token.outputs.token == ''
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
       with:
         script: |
           const { ReleaseBoundary } = require('./scripts/release_boundary.cjs');
