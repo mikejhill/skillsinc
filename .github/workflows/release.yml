@@ -68,14 +68,17 @@ jobs:
         --repo-url="$GITHUB_REPOSITORY" --target-branch=main
       env:
         TOKEN: ${{ steps.app-token.outputs.token || github.token }}
-    # Fallback while the App is not configured; App-opened PRs run their checks.
-    - if: steps.app-token.outputs.token == ''
-      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+    # Verifies the version PR for both identities. Checks are dispatched only on the
+    # GITHUB_TOKEN fallback; the release App's PR events start them.
+    - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+      env:
+        APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
       with:
         script: |
           const { ReleaseBoundary } = require('./scripts/release_boundary.cjs');
-          await ReleaseBoundary.versionPr({github, context, core});
-      name: Dispatch only exact verified version-PR checks; never approve runs
+          const appSlug = process.env.APP_SLUG || "";
+          await ReleaseBoundary.versionPr({github, context, core}, {appSlug, dispatch: appSlug === ""});
+      name: Verify the version PR; dispatch checks only on the fallback
   target:
     name: Validate release source
     needs: release-please

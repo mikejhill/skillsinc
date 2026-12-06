@@ -22,6 +22,18 @@ for (const [name, mutate] of [
 ]) test(`reject ${name}`, () => { const f = fixture(); mutate(f); assert.throws(() => B.files(f.files, f.before, f.after)); });
 const pr = () => ({ state: "open", user: { id: 41898282, login: "github-actions[bot]" }, head: { repo: { full_name: "mikejhill/skillsinc" }, ref: "release-please--branches--main--components--skillsinc", sha: other }, base: { repo: { full_name: "mikejhill/skillsinc" }, ref: "main", sha } });
 test("accept verified version PR identity", () => B.identity(pr(), "mikejhill/skillsinc", sha));
+test("accept the verified release App bot as owner", () => {
+  const p = pr(); p.user = { id: 123, login: "release-app[bot]" };
+  B.identity(p, "mikejhill/skillsinc", sha, [{ id: 41898282, login: "github-actions[bot]" }, { id: 123, login: "release-app[bot]" }]);
+});
+test("reject an App bot login with the wrong id", () => {
+  const p = pr(); p.user = { id: 999, login: "release-app[bot]" };
+  assert.throws(() => B.identity(p, "mikejhill/skillsinc", sha, [{ id: 123, login: "release-app[bot]" }]));
+});
+test("reject the App bot when no App is configured", () => {
+  const p = pr(); p.user = { id: 123, login: "release-app[bot]" };
+  assert.throws(() => B.identity(p, "mikejhill/skillsinc", sha));
+});
 for (const [name, mutate] of [
   ["fork", p => p.head.repo.full_name = "attacker/skillsinc"],
   ["human labelled PR", p => p.user.id = 12],
