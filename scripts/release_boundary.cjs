@@ -3,6 +3,7 @@
 // Data-only release checks; this module never loads SkillSinc or PR code.
 const assert = require("node:assert/strict");
 const RELEASE_BRANCH = "release-please--branches--main--components--skillsinc";
+const ACTIONS_BOT = Object.freeze({ id: 41898282, login: "github-actions[bot]" });
 
 class ReleaseBoundary {
   static version(value) {
@@ -17,10 +18,12 @@ class ReleaseBoundary {
     return value;
   }
 
-  static identity(pr, repository, baseSha) {
+  static identity(pr, repository, baseSha, owners = [ACTIONS_BOT]) {
     assert.equal(pr.state, "open");
-    assert.equal(pr.user.id, 41898282, "Only the verified github-actions bot may own the version PR");
-    assert.equal(pr.user.login, "github-actions[bot]");
+    assert.ok(
+      owners.some(owner => pr.user.id === owner.id && pr.user.login === owner.login),
+      "Only a verified release bot may own the version PR",
+    );
     assert.equal(pr.head.repo.full_name, repository, "Cross-repository PR rejected");
     assert.equal(pr.base.repo.full_name, repository);
     assert.equal(pr.head.ref, RELEASE_BRANCH, "Unexpected release branch");
@@ -88,14 +91,29 @@ class ReleaseBoundary {
     return Buffer.from(data.content, "base64").toString("utf8");
   }
 
-  static async versionPr({ github, context, core }) {
+  // The release App's bot account, resolved from its slug so its numeric id is verified.
+  static async appBot(github, slug) {
+    if (!slug) return null;
+    assert.match(slug, /^[a-z0-9-]+$/, "Invalid App slug");
+    const login = `${slug}[bot]`;
+    const { data } = await github.rest.users.getByUsername({ username: login });
+    assert.equal(data.login, login);
+    assert.equal(data.type, "Bot");
+    return { id: data.id, login };
+  }
+
+  // Verifies the version PR for either identity; dispatches checks only when the
+  // App did not open or update it (its PR events start them).
+  static async versionPr({ github, context, core }, { appSlug = "", dispatch = true } = {}) {
     await this.context({ github, context });
+    const app = await this.appBot(github, appSlug);
+    const owners = app ? [ACTIONS_BOT, app] : [ACTIONS_BOT];
     const args = { ...context.repo, base: "main", head: `${context.repo.owner}:${RELEASE_BRANCH}`, state: "open", per_page: 100 };
     const { data: found } = await github.rest.pulls.list(args);
     if (found.length === 0) { core.info("No generated version PR"); return; }
     assert.equal(found.length, 1);
     const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: found[0].number });
-    this.identity(pr, `${context.repo.owner}/${context.repo.repo}`, context.sha);
+    this.identity(pr, `${context.repo.owner}/${context.repo.repo}`, context.sha, owners);
     const { data: commit } = await github.rest.git.getCommit({ ...context.repo, commit_sha: pr.head.sha });
     assert.deepEqual(commit.parents.map(parent => parent.sha), [context.sha], "Version branch must be one commit on current main");
     const files = await github.paginate(github.rest.pulls.listFiles, { ...context.repo, pull_number: pr.number, per_page: 100 });
@@ -109,6 +127,7 @@ class ReleaseBoundary {
     const { data: tree } = await github.rest.git.getTree({ ...context.repo, tree_sha: commit.tree.sha, recursive: "1" });
     assert.equal(tree.truncated, false);
     for (const file of files) assert.ok(tree.tree.some(node => node.path === file.filename && node.mode === "100644" && node.type === "blob"), "No symlink/executable version files");
+    if (!dispatch) { core.info(`Verified PR #${pr.number} at ${pr.head.sha}; the release App's PR events start its checks`); return; }
     for (const workflow_id of ["ci.yml", "security.yml"]) {
       const { data: current } = await github.rest.git.getRef({ ...context.repo, ref: `heads/${pr.head.ref}` });
       assert.equal(current.object.sha, pr.head.sha, "Version branch advanced; do not dispatch an unverified head");

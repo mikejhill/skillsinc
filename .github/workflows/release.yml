@@ -21,6 +21,8 @@ jobs:
       && github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Holds RELEASE_APP_PRIVATE_KEY; its branch policy releases it only to runs on main.
+    environment: main
     permissions:
       actions: write
       contents: write
@@ -44,6 +46,16 @@ jobs:
           const { ReleaseBoundary } = require('./scripts/release_boundary.cjs');
           await ReleaseBoundary.context({github, context, core});
       name: Require unchanged reviewed main before writer calls
+    # Release identity: the owner's release App, so release PR events start every check.
+    - id: app-token
+      if: vars.RELEASE_APP_CLIENT_ID != ''
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+        private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        permission-contents: write
+        permission-pull-requests: write
+        permission-issues: write
     - name: Install integrity-locked release tool without package scripts
       run: npm ci --prefix .github/release-tools --ignore-scripts --no-audit --no-fund
     - name: Tag a merged version PR
@@ -55,13 +67,18 @@ jobs:
       run: node .github/release-tools/node_modules/release-please/build/src/bin/release-please.js release-pr --token="$TOKEN"
         --repo-url="$GITHUB_REPOSITORY" --target-branch=main
       env:
-        TOKEN: ${{ github.token }}
+        TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+    # Verifies the version PR for both identities. Checks are dispatched only on the
+    # GITHUB_TOKEN fallback; the release App's PR events start them.
     - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+      env:
+        APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
       with:
         script: |
           const { ReleaseBoundary } = require('./scripts/release_boundary.cjs');
-          await ReleaseBoundary.versionPr({github, context, core});
-      name: Dispatch only exact verified version-PR checks; never approve runs
+          const appSlug = process.env.APP_SLUG || "";
+          await ReleaseBoundary.versionPr({github, context, core}, {appSlug, dispatch: appSlug === ""});
+      name: Verify the version PR; dispatch checks only on the fallback
   target:
     name: Validate release source
     needs: release-please
