@@ -2,6 +2,8 @@ version: 2
 updates:
   - package-ecosystem: uv
     directory: /
+    cooldown:
+      default-days: 7
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
@@ -13,6 +15,8 @@ updates:
         patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
+    cooldown:
+      default-days: 7
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
@@ -23,6 +27,8 @@ updates:
         patterns: ["github/codeql-action/*"]
   - package-ecosystem: npm
     directory: /.github/release-tools
+    cooldown:
+      default-days: 7
     schedule:
       interval: weekly
     open-pull-requests-limit: 10

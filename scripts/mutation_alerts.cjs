@@ -127,7 +127,7 @@ function reportBody(kind, run, repository, workflowPath, summary, problem, recov
 }
 
 async function publish({github, owner, repo, run, defaultBranch, summary = null, error = null,
-  workflowPath = '.github/workflows/mutation.yml', workflowName = 'Mutation testing', assignee = 'mikejhill'}) {
+  workflowPath = '.github/workflows/mutation.yml', workflowName = 'Mutation testing', label = 'mutation-alert'}) {
   const repository = `${owner}/${repo}`;
   if (!trustedRun(run, repository, defaultBranch, workflowPath, workflowName)) {
     return {ignored: true, reason: 'untrusted producer metadata', actions: []};
@@ -161,11 +161,16 @@ async function publish({github, owner, repo, run, defaultBranch, summary = null,
     const args = {owner, repo,
       title: kind === 'findings' ? 'Mutation testing: test-strength findings' : 'Mutation testing: execution failure',
       body: reportBody(kind, run, repository, workflowPath, accepted, problem, recovered),
-      assignees: [...new Set([...(item?.issue.assignees || []).map(user => user.login), assignee])],
+      // A label, not an assignee or mention, so alerts send no email. GitHub creates
+      // the label on first use; labels already on the issue are kept.
+      labels: [...new Set([...(item?.issue.labels || []).map(value => value.name), label])],
     };
     if (item) {
       const verb = recovered ? 'closed' : item.issue.state === 'closed' ? 'reopened' : 'updated';
-      await github.rest.issues.update({...args, issue_number: item.issue.number, state: recovered ? 'closed' : 'open'});
+      // Earlier versions assigned the owner; drop that legacy assignment, keep any others.
+      const legacy = (item.issue.assignees || []).map(user => user.login);
+      const assignees = legacy.length ? {assignees: legacy.filter(login => login !== owner)} : {};
+      await github.rest.issues.update({...args, ...assignees, issue_number: item.issue.number, state: recovered ? 'closed' : 'open'});
       actions.push(`${verb}:${kind}`);
     } else if (!recovered) {
       await github.rest.issues.create(args);
