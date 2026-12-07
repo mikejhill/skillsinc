@@ -49,14 +49,14 @@ function harness(initialIssues = [], completed = []) {
     writes.push(['create', structuredClone(params)]);
     const issue = {...params, number: issues.length + 1, state: 'open',
       user: {login: 'github-actions[bot]', type: 'Bot'},
-      assignees: params.assignees.map(login => ({login}))};
+      labels: params.labels.map(name => ({name}))};
     issues.push(issue);
     return {data: issue};
   };
   github.rest.issues.update = async params => {
     writes.push(['update', structuredClone(params)]);
     const issue = issues.find(value => value.number === params.issue_number);
-    Object.assign(issue, params, {assignees: params.assignees.map(login => ({login}))});
+    Object.assign(issue, params, {labels: params.labels.map(name => ({name}))});
     return {data: issue};
   };
   github.rest.repos.compareCommitsWithBasehead = async params => {
@@ -68,12 +68,14 @@ function harness(initialIssues = [], completed = []) {
   })};
 }
 
-test('creates one assigned findings issue with durable run, score and triage evidence', async () => {
+test('creates one labeled, unassigned findings issue with durable run, score and triage evidence', async () => {
   const h = harness();
   const producer = run();
   assert.deepEqual((await h.call(producer, summary(producer))).actions, ['created:findings']);
   assert.equal(h.issues.length, 1);
-  assert.deepEqual(h.writes[0][1].assignees, ['mikejhill']);
+  assert.deepEqual(h.writes[0][1].labels, ['mutation-alert']);
+  assert.equal(h.writes[0][1].assignees, undefined);
+  assert.ok(!h.issues[0].body.includes('@'));
   for (const text of ['80.00%', 'threshold: 85%', '100 candidates', 'full-package', A, 'Triage:', 'skillsinc-mutation-alert:']) {
     assert.ok(h.issues[0].body.includes(text), `missing ${text}`);
   }
