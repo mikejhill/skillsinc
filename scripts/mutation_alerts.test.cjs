@@ -291,3 +291,15 @@ test('partial publisher retries complete unfinished recovery without rewriting p
   assert.deepEqual((await h.call(next, summary(next, 90))).actions, ['closed:execution-failure']);
   assert.equal(h.issues[1].state, 'closed');
 });
+
+test('updating a tracker drops the legacy owner assignment and keeps other assignees', async () => {
+  const h = harness();
+  const first = run();
+  await h.call(first, summary(first));
+  h.issues[0].assignees = [{login: 'mikejhill'}, {login: 'helper'}];
+  const second = run(2);
+  await h.call(second, summary(second));
+  const update = h.writes.find(write => write[0] === 'update')[1];
+  assert.deepEqual(update.assignees, ['helper']);
+  assert.deepEqual(update.labels, ['mutation-alert']);
+});

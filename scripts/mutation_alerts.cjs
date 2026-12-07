@@ -167,7 +167,10 @@ async function publish({github, owner, repo, run, defaultBranch, summary = null,
     };
     if (item) {
       const verb = recovered ? 'closed' : item.issue.state === 'closed' ? 'reopened' : 'updated';
-      await github.rest.issues.update({...args, issue_number: item.issue.number, state: recovered ? 'closed' : 'open'});
+      // Earlier versions assigned the owner; drop that legacy assignment, keep any others.
+      const legacy = (item.issue.assignees || []).map(user => user.login);
+      const assignees = legacy.length ? {assignees: legacy.filter(login => login !== owner)} : {};
+      await github.rest.issues.update({...args, ...assignees, issue_number: item.issue.number, state: recovered ? 'closed' : 'open'});
       actions.push(`${verb}:${kind}`);
     } else if (!recovered) {
       await github.rest.issues.create(args);
