@@ -65,10 +65,21 @@ The workflow fails closed if the generated version PR contains source, workflow,
 | --- | --- |
 | Tagged, but CI, the build, or attaching failed for a transient reason | `gh workflow run release.yml --ref vX.Y.Z`. Attached files with the same digest are kept; a rebuild that produces different bytes stops before PyPI |
 | Tagged, and the failure comes from the tagged source | Fix it on `main` with a `fix:` commit and release the next patch version. Rebuilding the same tag rebuilds the same defect |
-| Version PR merged, but no tag: the Release run never started, or *Tag a merged version PR* failed (for example, GitHub refused the App a tag on a commit older than a workflow change). The next version PR does not open until this is fixed | As the owner: add the Repository admin role as a bypass actor to the `Release tag creation` ruleset; run `npm ci --prefix .github/release-tools --ignore-scripts` and then `node .github/release-tools/node_modules/release-please/build/src/bin/release-please.js github-release --token="$(gh auth token)" --repo-url=mikejhill/skillsinc --target-branch=main` from an up-to-date `main` checkout, which tags the merged version PR's commit and labels it tagged; remove the bypass and read the ruleset back; then `gh workflow run release.yml --ref vX.Y.Z` |
+| Version PR merged, but no tag: the Release run never started, or *Tag a merged version PR* failed (for example, GitHub refused the App a tag on a commit older than a workflow change). The next version PR does not open until this is fixed | Follow [Tag a merged version PR by hand](#tag-a-merged-version-pr-by-hand) |
 | Files attached, PyPI publish failed | Re-run the failed *Publish to PyPI* job, which reuses the run's built files |
 
 Until both distributions are attached to the current release, every push to `main` hands it off to a tag run again. Version tags are immutable; never delete or move one. Tags created before [decision 0031](../decisions/0031-release-tag-handoff.md) carry the older workflow and cannot be rebuilt by a tag run.
+
+### Tag a merged version PR by hand
+
+Only the owner can do this, on their own machine, from an up-to-date `main` checkout.
+
+1. Confirm the owner's token can change workflows: `gh auth status` must list the `workflow` scope (add it with `gh auth refresh -s workflow`). Tagging a commit whose workflow files differ from `main` needs it, and the ruleset bypass does not grant it.
+2. Add the Repository admin role as a bypass actor to the `Release tag creation` ruleset.
+3. Run `npm ci --prefix .github/release-tools --ignore-scripts`, then `node .github/release-tools/node_modules/release-please/build/src/bin/release-please.js github-release --token="$(gh auth token)" --repo-url=mikejhill/skillsinc --target-branch=main`. It tags the merged version PR's commit, creates its release, and labels the PR tagged.
+4. Remove the bypass and read the ruleset back, whether step 3 succeeded or not.
+5. Publish: `gh workflow run release.yml --ref vX.Y.Z`.
+6. Resume the writer: re-run the failed push run if its commit is still the tip of `main`; otherwise the next push to `main` runs it. Confirm the next version PR opens.
 
 The expected generated branch is `release-please--branches--main--components--skillsinc`,
 matching the configured `skillsinc` package. Changing the package or generator's branch
