@@ -19,7 +19,7 @@ A "Release tag creation" ruleset now lets only the release App create `v*` tags.
 - **A push to `main` runs the writer when the owner or the release App made it**, as both actor and triggering actor. Pushes to `main` arrive only through merged pull requests, and the App merges only a version PR it opened and verified.
 - **TestPyPI dry runs stay the owner's,** from `workflow_dispatch` only.
 - **The release App creates the tag.** Every write in the writer job uses the App token, and the job's `GITHUB_TOKEN` is read-only.
-- **The Actions policy for `release.yml` allows the release App** as well as the owner. The workflow change alone does not start a run.
+- **The Actions policy for `release.yml` allows the owner, the release App, and the GitHub Actions bot.** The App starts its merge's run; the Actions bot starts hand-off tag runs, which decision 0031 already accepts in the jobs. The workflow change alone does not start a run.
 - Every other check from decisions 0016 and 0031 remains.
 
 ## Consequences
