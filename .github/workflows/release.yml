@@ -32,10 +32,11 @@ jobs:
     timeout-minutes: 15
     # Holds RELEASE_APP_PRIVATE_KEY; its branch policy releases it only to runs on main.
     environment: main
+    # Every write uses the release App token; GITHUB_TOKEN only reads.
     permissions:
-      contents: write
-      issues: write
-      pull-requests: write
+      contents: read
+      issues: read
+      pull-requests: read
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:

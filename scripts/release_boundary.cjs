@@ -162,7 +162,8 @@ class ReleaseBoundary {
     if (context.ref === "refs/heads/main") {
       // A TestPyPI dispatch is the owner's; a push is the owner's or the release App's merge.
       const actors = testpypi ? [OWNER] : MAIN_PUSH_ACTORS;
-      if (!testpypi) assert.equal(context.eventName, "push", "Main releases run only on a push");
+      assert.equal(context.eventName, testpypi ? "workflow_dispatch" : "push",
+        testpypi ? "TestPyPI runs only from a dispatch" : "Main releases run only on a push");
       for (const actor of [context.actor, triggeringActor]) {
         assert.ok(actors.includes(actor), `Main runs start only from ${actors.join(" or ")}, not ${actor}`);
       }

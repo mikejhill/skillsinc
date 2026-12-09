@@ -178,8 +178,9 @@ test('an older tag outside main is neither handed off nor published', async () =
 
 test('testpypi publishes the current main commit', async () => {
   const a = api();
-  await B.releaseTarget({ context: ctx(), core: a.core, github: a.github }, { ...owner, testpypi: true });
+  await B.releaseTarget({ context: { ...ctx(), eventName: 'workflow_dispatch' }, core: a.core, github: a.github }, { ...owner, testpypi: true });
   assert.deepEqual(a.outputs, { sha, version: '0.2.2', mode: 'testpypi' });
+  await assert.rejects(B.releaseTarget({ context: ctx(), core: a.core, github: a.github }, { ...owner, testpypi: true }));
 });
 
 const tagCtx = (extra = {}) => ({ ...ctx(), ref: 'refs/tags/v0.2.2', eventName: 'workflow_dispatch', actor: 'github-actions[bot]', ...extra });

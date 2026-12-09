@@ -21,7 +21,7 @@ Provenance attestations name the run's workflow ref and commit, so a run on B ca
 - **Tag runs have their own concurrency group** (`release-vX.Y.Z`), so a hand-off never waits behind, or cancels, the `main` queue.
 - **A rebuild never replaces an attached file.** Distributions are attached before they are published: a file with the same name and digest is skipped, a missing one is uploaded, and a different digest fails the run before PyPI. The PyPI publish keeps `skip-existing`.
 - **The release App alone owns version PRs.** Release Please opens them only with the App token, so the GitHub Actions bot is no longer an accepted owner.
-- Every other check from decision 0016 remains: owner-only writer jobs on unchanged `main`, the exact four-file version-only diff, file modes, the single parent, the integrity-locked release tool, and one build artifact per run consumed by its publishers.
+- Every other check from decision 0016 remains: owner-only writer jobs on unchanged `main` (now also the release App's merge, see [decision 0032](0032-release-app-writer.md)), the exact four-file version-only diff, file modes, the single parent, the integrity-locked release tool, and one build artifact per run consumed by its publishers.
 
 Rejected alternatives:
 
