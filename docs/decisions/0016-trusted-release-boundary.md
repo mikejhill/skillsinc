@@ -1,6 +1,8 @@
 # 0016: Bind release tests, artifacts and publication to one reviewed commit
 
-- **Status:** Proposed
+This record's rule that the tag, workflow, CI and build identify one commit in the same push run, and that an older tag is retried only from its original run, is superseded by [decision 0031](0031-release-tag-handoff.md). Its other checks still apply.
+
+- **Status:** Proposed; the same-commit and original-run rules are superseded by decision 0031
 - **Date:** 2026-10-22
 
 ## Context

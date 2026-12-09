@@ -3,7 +3,10 @@
 // Data-only release checks; this module never loads SkillSinc or PR code.
 const assert = require("node:assert/strict");
 const RELEASE_BRANCH = "release-please--branches--main--components--skillsinc";
-const ACTIONS_BOT = Object.freeze({ id: 41898282, login: "github-actions[bot]" });
+const OWNER = "mikejhill";
+// Runs this workflow dispatches with GITHUB_TOKEN report this actor.
+const ACTIONS_BOT_LOGIN = "github-actions[bot]";
+const TAG_RUN_ACTORS = Object.freeze([OWNER, ACTIONS_BOT_LOGIN]);
 
 class ReleaseBoundary {
   static version(value) {
@@ -18,7 +21,8 @@ class ReleaseBoundary {
     return value;
   }
 
-  static identity(pr, repository, baseSha, owners = [ACTIONS_BOT]) {
+  static identity(pr, repository, baseSha, owners) {
+    assert.ok(Array.isArray(owners) && owners.length > 0, "No verified release bot to own the version PR");
     assert.equal(pr.state, "open");
     assert.ok(
       owners.some(owner => pr.user.id === owner.id && pr.user.login === owner.login),
@@ -65,18 +69,17 @@ class ReleaseBoundary {
     return newVersion;
   }
 
-  static target(version, tag, tagSha, workflowSha, ancestor) {
+  // The tag names a released version on main; the build target is the tag's commit.
+  static target(version, tag, tagSha, ancestor) {
     this.version(version);
     assert.equal(tag, `v${version}`);
     this.sha(tagSha);
-    this.sha(workflowSha);
     assert.equal(ancestor, tagSha, "Tag is not an ancestor of main");
-    assert.equal(tagSha, workflowSha, "Retry an unpublished older version from its original release run; do not mix source and provenance");
   }
 
   static async context({ github, context }) {
-    assert.equal(context.repo.owner, "mikejhill");
-    assert.equal(context.actor, "mikejhill");
+    assert.equal(context.repo.owner, OWNER);
+    assert.equal(context.actor, OWNER);
     assert.equal(context.ref, "refs/heads/main");
     this.sha(context.sha);
     const { data } = await github.rest.repos.getBranch({ ...context.repo, branch: "main" });
@@ -105,8 +108,10 @@ class ReleaseBoundary {
   // Verifies the version PR; the release App's PR events start its checks.
   static async versionPr({ github, context, core }, { appSlug = "" } = {}) {
     await this.context({ github, context });
+    // Release Please opens the version PR only with the release App's token.
     const app = await this.appBot(github, appSlug);
-    const owners = app ? [ACTIONS_BOT, app] : [ACTIONS_BOT];
+    assert.ok(app, "No release App slug; only the release App may own the version PR");
+    const owners = [app];
     const args = { ...context.repo, base: "main", head: `${context.repo.owner}:${RELEASE_BRANCH}`, state: "open", per_page: 100 };
     const { data: found } = await github.rest.pulls.list(args);
     if (found.length === 0) { core.info("No generated version PR"); return; }
@@ -129,13 +134,39 @@ class ReleaseBoundary {
     core.info(`Verified PR #${pr.number} at ${pr.head.sha}; the release App's PR events start its checks`);
   }
 
-  static async releaseTarget({ github, context, core }, testpypi) {
-    assert.equal(context.repo.owner, "mikejhill");
-    assert.equal(context.actor, "mikejhill");
-    assert.equal(context.ref, "refs/heads/main");
+  static async manifestVersion(github, repository, ref) {
+    const manifest = JSON.parse(await this.content(github, repository, ".release-please-manifest.json", ref));
+    assert.deepEqual(Object.keys(manifest), ["."]);
+    return this.version(manifest["."]);
+  }
+
+  static async tagCommit(github, repository, tag) {
+    const { data: commit } = await github.rest.repos.getCommit({ ...repository, ref: `refs/tags/${tag}` });
+    const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({ ...repository, basehead: `${commit.sha}...main` });
+    return { sha: this.sha(commit.sha), ancestor: comparison.merge_base_commit.sha };
+  }
+
+  // Selects what this run builds. Outputs mode: pypi, testpypi, handoff, or none.
+  static async releaseTarget({ github, context, core }, { testpypi = false, triggeringActor = "" } = {}) {
+    assert.equal(context.repo.owner, OWNER);
     this.sha(context.sha);
-    const manifest = JSON.parse(await this.content(github, context.repo, ".release-please-manifest.json", context.sha));
-    const version = this.version(manifest["."]);
+    if (context.ref === "refs/heads/main") {
+      assert.equal(context.actor, OWNER);
+      assert.equal(triggeringActor, OWNER);
+      return this.mainTarget({ github, context, core }, testpypi);
+    }
+    assert.match(context.ref, /^refs\/tags\/v/, "Release runs only from main or a v* tag");
+    assert.equal(context.eventName, "workflow_dispatch", "Tag runs must be dispatched");
+    assert.equal(testpypi, false, "TestPyPI runs only from main");
+    for (const actor of [context.actor, triggeringActor]) {
+      assert.ok(TAG_RUN_ACTORS.includes(actor), `Tag runs start only from the owner or this workflow, not ${actor}`);
+    }
+    return this.tagTarget({ github, context, core });
+  }
+
+  // A push to main publishes the release its manifest names, from the tag's commit.
+  static async mainTarget({ github, context, core }, testpypi) {
+    const version = await this.manifestVersion(github, context.repo, context.sha);
     core.setOutput("sha", context.sha);
     core.setOutput("version", version);
     if (testpypi) { core.setOutput("mode", "testpypi"); return; }
@@ -143,10 +174,36 @@ class ReleaseBoundary {
     try { release = (await github.rest.repos.getReleaseByTag({ ...context.repo, tag: `v${version}` })).data; }
     catch (error) { if (error.status !== 404) throw error; core.setOutput("mode", "none"); return; }
     if (release.assets.length !== 0) { core.setOutput("mode", "none"); return; }
-    const { data: commit } = await github.rest.repos.getCommit({ ...context.repo, ref: release.tag_name });
-    const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({ ...context.repo, basehead: `${commit.sha}...main` });
-    this.target(version, release.tag_name, commit.sha, context.sha, comparison.merge_base_commit.sha);
-    core.setOutput("tag", release.tag_name);
+    const tag = release.tag_name;
+    const { sha, ancestor } = await this.tagCommit(github, context.repo, tag);
+    this.target(version, tag, sha, ancestor);
+    core.setOutput("tag", tag);
+    if (sha !== context.sha) {
+      // Another push ran first, so this run's commit is not the tagged one. Provenance
+      // names the run's commit: rebuild from a run on the tag instead.
+      await github.rest.actions.createWorkflowDispatch({ ...context.repo, workflow_id: "release.yml", ref: tag });
+      core.notice(`${tag} names ${sha}, not ${context.sha}; handed off to a release run on ${tag}`);
+      core.setOutput("mode", "handoff");
+      return;
+    }
+    core.setOutput("mode", "pypi");
+  }
+
+  // A run dispatched on a release tag rebuilds and publishes exactly that tag's commit.
+  static async tagTarget({ github, context, core }) {
+    const tag = context.ref.slice("refs/tags/".length);
+    const version = this.version(tag.slice(1));
+    let release;
+    try { release = (await github.rest.repos.getReleaseByTag({ ...context.repo, tag })).data; }
+    catch (error) { if (error.status === 404) assert.fail(`No GitHub release for ${tag}`); throw error; }
+    assert.equal(release.tag_name, tag);
+    const { sha, ancestor } = await this.tagCommit(github, context.repo, tag);
+    this.target(version, tag, sha, ancestor);
+    assert.equal(sha, context.sha, "Dispatch from the tag ref so provenance names the tagged commit");
+    assert.equal(await this.manifestVersion(github, context.repo, sha), version, "The tagged commit's manifest names another version");
+    core.setOutput("sha", sha);
+    core.setOutput("version", version);
+    core.setOutput("tag", tag);
     core.setOutput("mode", "pypi");
   }
 }

@@ -1,4 +1,8 @@
 name: Release
+# A push to main tags a merged version PR and opens the next one. The release is built
+# from the tag's commit: when that is not this run's commit, the run hands off to a run
+# dispatched on the tag. Dispatch on a v* tag (`gh workflow run release.yml --ref vX.Y.Z`)
+# to rebuild and publish an existing release; dispatch on main with testpypi for a dry run.
 'on':
   push:
     branches:
@@ -6,7 +10,7 @@ name: Release
   workflow_dispatch:
     inputs:
       testpypi:
-        description: Publish the current reviewed main commit to TestPyPI only
+        description: Publish the current reviewed main commit to TestPyPI only (main only)
         type: boolean
         default: false
 permissions:
@@ -14,7 +18,8 @@ permissions:
 env:
   RELEASE_IDENTITY: app
 concurrency:
-  group: release
+  # Main runs share one queue; each tag's runs (hand-off, recovery) get their own.
+  group: ${{ github.ref_type == 'tag' && format('release-{0}', github.ref_name) || 'release' }}
   cancel-in-progress: false
 jobs:
   release-please:
@@ -134,9 +139,21 @@ jobs:
   target:
     name: Validate release source
     needs: release-please
-    if: always() && github.ref == 'refs/heads/main' && github.actor == 'mikejhill' && github.triggering_actor ==
-      'mikejhill' && ((github.event_name == 'push' && needs.release-please.result == 'success') || inputs.testpypi)
+    # Main: the owner's push after tagging, or the owner's TestPyPI dispatch. Tag: a
+    # dispatch on a v* tag by the owner or by this workflow's hand-off (GITHUB_TOKEN).
+    if: >-
+      !cancelled() && (
+        (github.ref == 'refs/heads/main' && github.actor == 'mikejhill' && github.triggering_actor == 'mikejhill' &&
+         ((github.event_name == 'push' && needs.release-please.result == 'success') ||
+          (github.event_name == 'workflow_dispatch' && inputs.testpypi))) ||
+        (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v') && !inputs.testpypi &&
+         contains(fromJSON('["mikejhill","github-actions[bot]"]'), github.actor) &&
+         contains(fromJSON('["mikejhill","github-actions[bot]"]'), github.triggering_actor)))
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # hand off to a run on the tag
+      contents: read
     outputs:
       sha: ${{ steps.target.outputs.sha }}
       version: ${{ steps.target.outputs.version }}
@@ -158,13 +175,19 @@ jobs:
       with:
         script: |
           const { ReleaseBoundary } = require('./scripts/release_boundary.cjs');
-          await ReleaseBoundary.releaseTarget({github, context, core}, process.env.TESTPYPI === 'true');
+          await ReleaseBoundary.releaseTarget({github, context, core}, {
+            testpypi: process.env.TESTPYPI === 'true',
+            triggeringActor: process.env.GITHUB_TRIGGERING_ACTOR,
+          });
   ci:
     name: CI
     needs: target
-    if: github.ref == 'refs/heads/main' && github.actor == 'mikejhill' && github.triggering_actor == 'mikejhill'
-      && contains(fromJSON('["pypi","testpypi"]'), needs.target.outputs.mode)
-    # Same-commit local call; keep the syntax supported by the pinned actionlint.
+    # The target job holds the actor and ref checks; a skipped release-please job must
+    # not skip the jobs after it, so each one checks its needs explicitly.
+    if: >-
+      !cancelled() && needs.target.result == 'success' &&
+      contains(fromJSON('["pypi","testpypi"]'), needs.target.outputs.mode)
+    # Local call: on a tag run this is the tag's own CI workflow.
     uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
     with:
       source_sha: ${{ needs.target.outputs.sha }}
@@ -175,8 +198,9 @@ jobs:
     needs:
     - target
     - ci
-    if: github.ref == 'refs/heads/main' && github.actor == 'mikejhill' && github.triggering_actor == 'mikejhill'
-      && needs.ci.result == 'success' && contains(fromJSON('["pypi","testpypi"]'), needs.target.outputs.mode)
+    if: >-
+      !cancelled() && needs.target.result == 'success' && needs.ci.result == 'success' &&
+      contains(fromJSON('["pypi","testpypi"]'), needs.target.outputs.mode)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -184,6 +208,12 @@ jobs:
       with:
         persist-credentials: 'false'
         ref: ${{ needs.target.outputs.sha }}
+    - name: Require the tested commit
+      env:
+        SHA: ${{ needs.target.outputs.sha }}
+      run: |
+        test "$(git rev-parse HEAD)" = "$SHA" || {
+          echo "::error::checkout $(git rev-parse HEAD) is not the tested commit $SHA"; exit 1; }
     - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e
       with:
         python-version: '3.12'
@@ -219,8 +249,9 @@ jobs:
     needs:
     - target
     - build
-    if: github.ref == 'refs/heads/main' && github.actor == 'mikejhill' && github.triggering_actor == 'mikejhill'
-      && needs.build.result == 'success' && needs.target.outputs.mode == 'pypi'
+    if: >-
+      !cancelled() && needs.target.result == 'success' && needs.build.result == 'success' &&
+      needs.target.outputs.mode == 'pypi'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -239,22 +270,36 @@ jobs:
       uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
       with:
         subject-path: dist/*
+    # Attach before publishing: PyPI versions are immutable, so nothing reaches PyPI
+    # unless the release's files match these. A rebuild never replaces an attached file.
+    - name: Attach distributions, keeping any already attached
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ needs.target.outputs.tag }}
+      run: |
+        assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets')
+        for f in dist/*; do
+          name=$(basename "$f")
+          have=$(jq -r --arg n "$name" '.[] | select(.name == $n) | .digest // empty' <<< "$assets")
+          want="sha256:$(sha256sum "$f" | cut -d' ' -f1)"
+          if [ -z "$have" ]; then
+            gh release upload "$TAG" "$f" --repo "$GITHUB_REPOSITORY"
+          elif [ "$have" != "$want" ]; then
+            echo "::error::$name differs from the attached asset; ship a new patch release"; exit 1
+          fi
+        done
     - name: Publish (trusted publishing, PEP 740 attestations)
       uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
       with:
         skip-existing: 'true'
-    - name: Attach distributions to the GitHub release
-      env:
-        GH_TOKEN: ${{ github.token }}
-        TAG: ${{ needs.target.outputs.tag }}
-      run: gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
   publish-testpypi:
     name: Publish to TestPyPI
     needs:
     - target
     - build
-    if: github.ref == 'refs/heads/main' && github.actor == 'mikejhill' && github.triggering_actor == 'mikejhill'
-      && needs.build.result == 'success' && needs.target.outputs.mode == 'testpypi'
+    if: >-
+      !cancelled() && needs.target.result == 'success' && needs.build.result == 'success' &&
+      needs.target.outputs.mode == 'testpypi'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
