@@ -2,7 +2,7 @@
 
 This record replaces the same-commit and original-run rules in [decision 0016](0016-trusted-release-boundary.md). It is for anyone changing how the Release workflow picks the commit it tests, builds, attests, and publishes.
 
-- **Status:** Accepted
+- **Status:** Superseded by [decision 0033](0033-tag-triggered-release.md)
 - **Date:** 2026-12-09
 
 ## Context

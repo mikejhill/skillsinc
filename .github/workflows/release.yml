@@ -1,33 +1,27 @@
 name: Release
-# A push to main tags a merged version PR and opens the next one. The release is built
-# from the tag's commit: when that is not this run's commit, the run hands off to a run
-# dispatched on the tag. Dispatch on a v* tag (`gh workflow run release.yml --ref vX.Y.Z`)
-# to rebuild and publish an existing release; dispatch on main with testpypi for a dry run.
+# A push to main runs Release Please: it tags a merged version PR as the release App
+# and opens the next one. The App's tag push starts the run that tests, builds, attests,
+# and publishes exactly the tagged commit. Dispatch on a v* tag
+# (`gh workflow run release.yml --ref vX.Y.Z`) to rebuild and publish an existing release.
 'on':
   push:
     branches:
     - main
+    tags:
+    - v*
   workflow_dispatch:
-    inputs:
-      testpypi:
-        description: Publish the current reviewed main commit to TestPyPI only (main only)
-        type: boolean
-        default: false
 permissions:
   contents: read
 env:
   RELEASE_IDENTITY: app
 concurrency:
-  # Main runs share one queue; each tag's runs (hand-off, recovery) get their own.
-  group: ${{ github.ref_type == 'tag' && format('release-{0}', github.ref_name) || 'release' }}
+  # Main runs share one queue; each tag gets its own.
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 jobs:
   release-please:
     name: Version and changelog
-    # The owner's merge, or the release App's auto-merge of the version PR.
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' &&
-      contains(fromJSON('["mikejhill","mikejhill-release[bot]"]'), github.actor) &&
-      contains(fromJSON('["mikejhill","mikejhill-release[bot]"]'), github.triggering_actor)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Holds RELEASE_APP_PRIVATE_KEY; its branch policy releases it only to runs on main.
@@ -35,26 +29,15 @@ jobs:
     # Every write uses the release App token; GITHUB_TOKEN only reads.
     permissions:
       contents: read
-      issues: read
-      pull-requests: read
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         persist-credentials: false
-        ref: ${{ github.sha }}
-        sparse-checkout: |
-          .github/release-tools
-          scripts/release_boundary.cjs
-        sparse-checkout-cone-mode: false
+        sparse-checkout: .github/release-tools
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
       with:
         node-version: '24'
-    - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
-      with:
-        script: |
-          const { ReleaseBoundary } = require('./scripts/release_boundary.cjs');
-          await ReleaseBoundary.context({github, context, core});
-      name: Require unchanged reviewed main before writer calls
+        package-manager-cache: false
     # Release identity: the owner's release App, so release PR events start every check.
     - id: app-token
       if: env.RELEASE_IDENTITY == 'app'
@@ -106,16 +89,6 @@ jobs:
         --repo-url="$GITHUB_REPOSITORY" --target-branch=main
       env:
         TOKEN: ${{ steps.app-token.outputs.token }}
-    # Verifies the version PR; the release App's PR events start its checks.
-    - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
-      env:
-        APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-      with:
-        script: |
-          const { ReleaseBoundary } = require('./scripts/release_boundary.cjs');
-          const appSlug = process.env.APP_SLUG || "";
-          await ReleaseBoundary.versionPr({github, context, core}, {appSlug});
-      name: Verify the version PR
     # Opt-in: the release PR merges itself, as the release App, once its required
     # checks pass. A merge made with GITHUB_TOKEN would not start this workflow, so
     # nothing would build the release.
@@ -142,62 +115,35 @@ jobs:
         [ -z "$method" ] && { echo "::warning::Neither squash nor rebase merging is enabled"; exit 0; }
         gh pr merge "$number" --repo "$repo" --auto "$method"
   target:
-    name: Validate release source
-    needs: release-please
-    # Main: a push (the owner's merge or the release App's) after tagging, or the owner's TestPyPI dispatch. Tag: a
-    # dispatch on a v* tag by the owner or by this workflow's hand-off (GITHUB_TOKEN).
-    if: >-
-      !cancelled() && (
-        (github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.release-please.result == 'success' &&
-         contains(fromJSON('["mikejhill","mikejhill-release[bot]"]'), github.actor) &&
-         contains(fromJSON('["mikejhill","mikejhill-release[bot]"]'), github.triggering_actor)) ||
-        (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.testpypi &&
-         github.actor == 'mikejhill' && github.triggering_actor == 'mikejhill') ||
-        (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v') && !inputs.testpypi &&
-         contains(fromJSON('["mikejhill","github-actions[bot]"]'), github.actor) &&
-         contains(fromJSON('["mikejhill","github-actions[bot]"]'), github.triggering_actor)))
+    name: Check the release tag
+    # The App's tag push, or the owner's recovery dispatch on a tag.
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      actions: write # hand off to a run on the tag
-      contents: read
+    timeout-minutes: 5
     outputs:
-      sha: ${{ steps.target.outputs.sha }}
-      version: ${{ steps.target.outputs.version }}
-      tag: ${{ steps.target.outputs.tag }}
-      mode: ${{ steps.target.outputs.mode }}
+      version: ${{ steps.tag.outputs.version }}
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        persist-credentials: false
-        ref: ${{ github.sha }}
-        sparse-checkout: |
-          .github/release-tools
-          scripts/release_boundary.cjs
-        sparse-checkout-cone-mode: false
-    - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
-      id: target
+    - id: tag
+      name: Release only a version tag on main
       env:
-        TESTPYPI: ${{ inputs.testpypi || false }}
-      with:
-        script: |
-          const { ReleaseBoundary } = require('./scripts/release_boundary.cjs');
-          await ReleaseBoundary.releaseTarget({github, context, core}, {
-            testpypi: process.env.TESTPYPI === 'true',
-            triggeringActor: process.env.GITHUB_TRIGGERING_ACTOR,
-          });
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tag=$GITHUB_REF_NAME
+        [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::Not a release tag: $tag"; exit 1; }
+        status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)
+        [[ "$status" == ahead || "$status" == identical ]] || { echo "::error::$tag is not on main"; exit 1; }
+        manifest=$(gh api "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=$GITHUB_SHA" --jq '.content' | base64 -d | jq -r '.["."]')
+        [ "v$manifest" = "$tag" ] || { echo "::error::$tag does not match the manifest version $manifest"; exit 1; }
+        echo "version=$manifest" >> "$GITHUB_OUTPUT"
+    permissions:
+      contents: read
   ci:
     name: CI
     needs: target
-    # The target job holds the actor and ref checks; a skipped release-please job must
-    # not skip the jobs after it, so each one checks its needs explicitly.
-    if: >-
-      !cancelled() && needs.target.result == 'success' &&
-      contains(fromJSON('["pypi","testpypi"]'), needs.target.outputs.mode)
     # Local call: on a tag run this is the tag's own CI workflow.
     uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
     with:
-      source_sha: ${{ needs.target.outputs.sha }}
+      source_sha: ${{ github.sha }}
     permissions:
       contents: read
   build:
@@ -205,36 +151,24 @@ jobs:
     needs:
     - target
     - ci
-    if: >-
-      !cancelled() && needs.target.result == 'success' && needs.ci.result == 'success' &&
-      contains(fromJSON('["pypi","testpypi"]'), needs.target.outputs.mode)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         persist-credentials: 'false'
-        ref: ${{ needs.target.outputs.sha }}
-    - name: Require the tested commit
-      env:
-        SHA: ${{ needs.target.outputs.sha }}
-      run: |
-        test "$(git rev-parse HEAD)" = "$SHA" || {
-          echo "::error::checkout $(git rev-parse HEAD) is not the tested commit $SHA"; exit 1; }
     - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e
       with:
         python-version: '3.12'
+        enable-cache: false
     - name: Build sdist and wheel
       run: uv build
     - name: Check package metadata
       run: uvx twine@7.0.0 check --strict dist/*
     - name: Version must match the release tag
-      if: needs.target.outputs.mode == 'pypi'
       env:
-        TAG: ${{ needs.target.outputs.tag }}
-      run: |
-        version="${TAG#v}"
-        ls "dist/skillsinc-$version-py3-none-any.whl" "dist/skillsinc-$version.tar.gz"
+        VERSION: ${{ needs.target.outputs.version }}
+      run: ls "dist/skillsinc-$VERSION-py3-none-any.whl" "dist/skillsinc-$VERSION.tar.gz"
     - name: Smoke test the installed wheel
       run: |
         uv venv .smoke-venv
@@ -253,12 +187,7 @@ jobs:
       artifact-id: ${{ steps.dist.outputs.artifact-id }}
   publish-pypi:
     name: Publish to PyPI
-    needs:
-    - target
-    - build
-    if: >-
-      !cancelled() && needs.target.result == 'success' && needs.build.result == 'success' &&
-      needs.target.outputs.mode == 'pypi'
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -279,10 +208,20 @@ jobs:
         subject-path: dist/*
     # Attach before publishing: PyPI versions are immutable, so nothing reaches PyPI
     # unless the release's files match these. A rebuild never replaces an attached file.
+    - name: Wait for the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        for _ in $(seq 1 18); do
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 && exit 0
+          sleep 10
+        done
+        echo "::error::No release for $TAG"; exit 1
     - name: Attach distributions, keeping any already attached
       env:
         GH_TOKEN: ${{ github.token }}
-        TAG: ${{ needs.target.outputs.tag }}
+        TAG: ${{ github.ref_name }}
       run: |
         assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets')
         for f in dist/*; do
@@ -298,28 +237,4 @@ jobs:
     - name: Publish (trusted publishing, PEP 740 attestations)
       uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
       with:
-        skip-existing: 'true'
-  publish-testpypi:
-    name: Publish to TestPyPI
-    needs:
-    - target
-    - build
-    if: >-
-      !cancelled() && needs.target.result == 'success' && needs.build.result == 'success' &&
-      needs.target.outputs.mode == 'testpypi'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment:
-      name: testpypi
-      url: https://test.pypi.org/project/skillsinc/
-    permissions:
-      id-token: write
-    steps:
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with:
-        artifact-ids: ${{ needs.build.outputs.artifact-id }}
-        path: dist/
-    - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
-      with:
-        repository-url: https://test.pypi.org/legacy/
         skip-existing: 'true'

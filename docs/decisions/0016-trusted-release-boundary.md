@@ -2,7 +2,7 @@
 
 This record's rule that the tag, workflow, CI and build identify one commit in the same push run, and that an older tag is retried only from its original run, is superseded by [decision 0031](0031-release-tag-handoff.md). Its other checks still apply.
 
-- **Status:** Proposed; the same-commit and original-run rules are superseded by decision 0031
+- **Status:** Superseded by [decision 0033](0033-tag-triggered-release.md)
 - **Date:** 2026-10-22
 
 ## Context

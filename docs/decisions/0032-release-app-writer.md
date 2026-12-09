@@ -2,7 +2,7 @@
 
 This record replaces the "owner-only writer jobs" clause that [decision 0031](0031-release-tag-handoff.md) kept from [decision 0016](0016-trusted-release-boundary.md). It is for anyone changing who may start the Release workflow's writer jobs or which token creates release tags.
 
-- **Status:** Accepted
+- **Status:** Superseded by [decision 0033](0033-tag-triggered-release.md)
 - **Date:** 2026-12-09
 
 ## Context
