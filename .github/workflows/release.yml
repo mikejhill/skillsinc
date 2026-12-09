@@ -11,6 +11,8 @@ name: Release
         default: false
 permissions:
   contents: read
+env:
+  RELEASE_IDENTITY: app
 concurrency:
   group: release
   cancel-in-progress: false
@@ -24,7 +26,6 @@ jobs:
     # Holds RELEASE_APP_PRIVATE_KEY; its branch policy releases it only to runs on main.
     environment: main
     permissions:
-      actions: write
       contents: write
       issues: write
       pull-requests: write
@@ -48,7 +49,7 @@ jobs:
       name: Require unchanged reviewed main before writer calls
     # Release identity: the owner's release App, so release PR events start every check.
     - id: app-token
-      if: vars.RELEASE_APP_CLIENT_ID != ''
+      if: env.RELEASE_IDENTITY == 'app'
       uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       with:
         client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
@@ -56,6 +57,33 @@ jobs:
         permission-contents: write
         permission-pull-requests: write
         permission-issues: write
+    # Exactly the declared credential is available; the release steps below use
+    # the App token, and GITHUB_TOKEN is used only when declared.
+    - name: Require the release identity
+      env:
+        APP_TOKEN: ${{ steps.app-token.outputs.token }}
+        PAT: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+      run: |
+        case "$RELEASE_IDENTITY" in
+          app)
+            if [ -z "$APP_TOKEN" ]; then
+              echo "::error::release App not configured: set repository variable RELEASE_APP_CLIENT_ID and secret RELEASE_APP_PRIVATE_KEY in environment main"
+              exit 1
+            fi ;;
+          pat)
+            if [ -z "$PAT" ]; then
+              echo "::error::RELEASE_PLEASE_TOKEN not configured: store it as a secret in environment main"
+              exit 1
+            fi ;;
+          github-token)
+            if [ -n "$PAT" ]; then
+              echo "::error::RELEASE_PLEASE_TOKEN is set; declare RELEASE_IDENTITY pat or delete the secret"
+              exit 1
+            fi ;;
+          *)
+            echo "::error::RELEASE_IDENTITY must be app, pat, or github-token"
+            exit 1 ;;
+        esac
     - name: Install integrity-locked release tool without package scripts
       run: npm ci --prefix .github/release-tools --ignore-scripts --no-audit --no-fund
     - name: Tag a merged version PR
@@ -67,9 +95,8 @@ jobs:
       run: node .github/release-tools/node_modules/release-please/build/src/bin/release-please.js release-pr --token="$TOKEN"
         --repo-url="$GITHUB_REPOSITORY" --target-branch=main
       env:
-        TOKEN: ${{ steps.app-token.outputs.token || github.token }}
-    # Verifies the version PR for both identities. Checks are dispatched only on the
-    # GITHUB_TOKEN fallback; the release App's PR events start them.
+        TOKEN: ${{ steps.app-token.outputs.token }}
+    # Verifies the version PR; the release App's PR events start its checks.
     - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
       env:
         APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
@@ -77,13 +104,13 @@ jobs:
         script: |
           const { ReleaseBoundary } = require('./scripts/release_boundary.cjs');
           const appSlug = process.env.APP_SLUG || "";
-          await ReleaseBoundary.versionPr({github, context, core}, {appSlug, dispatch: appSlug === ""});
-      name: Verify the version PR; dispatch checks only on the fallback
+          await ReleaseBoundary.versionPr({github, context, core}, {appSlug});
+      name: Verify the version PR
     # Opt-in: the release PR merges itself, as the release App, once its required
     # checks pass. A merge made with GITHUB_TOKEN would not start this workflow, so
-    # nothing would build the release; without the App this step only warns.
+    # nothing would build the release.
     - name: Arm auto-merge on the release PR
-      if: vars.RELEASE_AUTO_MERGE == 'true'
+      if: vars.RELEASE_AUTO_MERGE == 'true' && env.RELEASE_IDENTITY != 'github-token'
       # Optional: a failure here must not fail the job that gates this run's release.
       continue-on-error: true
       env:
@@ -91,7 +118,6 @@ jobs:
         BRANCH: release-please--branches--main--components--skillsinc
         APP_AUTHOR: app/${{ steps.app-token.outputs.app-slug }}
       run: |
-        [ -z "$BOT_TOKEN" ] && { echo "::warning::RELEASE_AUTO_MERGE needs the release App"; exit 0; }
         export GH_TOKEN=$BOT_TOKEN
         repo=$GITHUB_REPOSITORY
         # The release-pr command reports no PR number: accept exactly one open PR

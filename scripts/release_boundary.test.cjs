@@ -93,37 +93,24 @@ const generated = () => {
       getCommit: async () => ({ data: { parents: [{ sha }], tree: { sha } } }),
       getTree: async () => ({ data: { truncated: false, tree: f.files.map(file =>
         ({ path: file.filename, mode: '100644', type: 'blob' })) } }),
-      getRef: async () => ({ data: { object: { sha: versionPr.head.sha } } }),
     },
-    actions: { createWorkflowDispatch: async args => calls.push(['dispatch', args]) },
   };
   return { f, versionPr, calls, rest,
     github: { rest, paginate: async () => f.files },
     core: { info: message => calls.push(['info', message]) } };
 };
 
-test('dispatches CI and Security for the actual component version branch', async () => {
+test('verifies the actual component version branch without dispatching checks', async () => {
   const g = generated();
   await B.versionPr({ context: ctx(), github: g.github, core: g.core });
-  assert.deepEqual(g.calls.filter(([kind]) => kind === 'dispatch').map(([, args]) =>
-    [args.workflow_id, args.ref]), [
-    ['ci.yml', g.versionPr.head.ref], ['security.yml', g.versionPr.head.ref],
-  ]);
+  assert.ok(g.calls.some(([kind, message]) => kind === 'info' && message.startsWith('Verified PR #41 ')));
 });
 
-test('version workflow rejects executable generated files before dispatch', async () => {
+test('version workflow rejects executable generated files', async () => {
   const g = generated();
   g.rest.git.getTree = async () => ({ data: { truncated: false, tree:
     g.f.files.map(file => ({ path: file.filename, mode: '100755', type: 'blob' })) } });
   await assert.rejects(B.versionPr({ context: ctx(), github: g.github, core: g.core }));
-  assert.equal(g.calls.filter(([kind]) => kind === 'dispatch').length, 0);
-});
-
-test('version workflow rejects a branch moving after verification', async () => {
-  const g = generated();
-  g.rest.git.getRef = async () => ({ data: { object: { sha } } });
-  await assert.rejects(B.versionPr({ context: ctx(), github: g.github, core: g.core }));
-  assert.equal(g.calls.filter(([kind]) => kind === 'dispatch').length, 0);
 });
 
 test('publication exports the same verified SHA for CI and the package build', async () => {

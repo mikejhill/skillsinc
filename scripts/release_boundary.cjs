@@ -102,9 +102,8 @@ class ReleaseBoundary {
     return { id: data.id, login };
   }
 
-  // Verifies the version PR for either identity; dispatches checks only when the
-  // App did not open or update it (its PR events start them).
-  static async versionPr({ github, context, core }, { appSlug = "", dispatch = true } = {}) {
+  // Verifies the version PR; the release App's PR events start its checks.
+  static async versionPr({ github, context, core }, { appSlug = "" } = {}) {
     await this.context({ github, context });
     const app = await this.appBot(github, appSlug);
     const owners = app ? [ACTIONS_BOT, app] : [ACTIONS_BOT];
@@ -127,13 +126,7 @@ class ReleaseBoundary {
     const { data: tree } = await github.rest.git.getTree({ ...context.repo, tree_sha: commit.tree.sha, recursive: "1" });
     assert.equal(tree.truncated, false);
     for (const file of files) assert.ok(tree.tree.some(node => node.path === file.filename && node.mode === "100644" && node.type === "blob"), "No symlink/executable version files");
-    if (!dispatch) { core.info(`Verified PR #${pr.number} at ${pr.head.sha}; the release App's PR events start its checks`); return; }
-    for (const workflow_id of ["ci.yml", "security.yml"]) {
-      const { data: current } = await github.rest.git.getRef({ ...context.repo, ref: `heads/${pr.head.ref}` });
-      assert.equal(current.object.sha, pr.head.sha, "Version branch advanced; do not dispatch an unverified head");
-      await github.rest.actions.createWorkflowDispatch({ ...context.repo, workflow_id, ref: pr.head.ref });
-    }
-    core.info(`Dispatched readonly checks for verified PR #${pr.number} at ${pr.head.sha}; no run approval or merge performed`);
+    core.info(`Verified PR #${pr.number} at ${pr.head.sha}; the release App's PR events start its checks`);
   }
 
   static async releaseTarget({ github, context, core }, testpypi) {

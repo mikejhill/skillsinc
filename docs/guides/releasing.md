@@ -4,12 +4,12 @@ Releases are automatic. Versions follow [SemVer](https://semver.org/) and are co
 
 The manifest sets `always-update` so the generated version branch is rebuilt on
 the current `main` even when a CI-only change leaves its release notes unchanged.
-The version-only diff and single-parent checks still run before any dispatch.
+The version-only diff and single-parent checks still run on every update.
 
 ## How a release happens
 
 1. Pull requests are squash-merged into `main`; the PR title (checked by CI) becomes the commit message.
-2. On every push to `main`, the **Release** workflow opens or updates a release pull request titled `chore: release X.Y.Z`. It bumps the version in `pyproject.toml`, `uv.lock`, and `.release-please-manifest.json`, and writes the release's `CHANGELOG.md` entry. The writer runs only for the owner's push to `main`, as the owner's release GitHub App when configured. It then verifies the PR owner (the release App's bot, resolved by its id, or the GitHub Actions bot), same-repository release branch, current base and single generated commit, and an exact four-file version-only diff. App-opened PRs start **CI** and **Security** through their own PR events; on the `GITHUB_TOKEN` fallback the writer dispatches them after verification. It never approves held workflow runs or merges the PR.
+2. On every push to `main`, the **Release** workflow opens or updates a release pull request titled `chore: release X.Y.Z`. It bumps the version in `pyproject.toml`, `uv.lock`, and `.release-please-manifest.json`, and writes the release's `CHANGELOG.md` entry. The writer runs only for the owner's push to `main`, as the owner's release GitHub App; without the App the Release job fails before Release Please runs. It then verifies the PR owner (the release App's bot, resolved by its id, or the GitHub Actions bot), same-repository release branch, current base and single generated commit, and an exact four-file version-only diff. The App-opened PR starts **CI** and **Security** through its own PR events. The writer never approves held workflow runs or merges the PR.
 3. Merging the release pull request tags `vX.Y.Z` and creates the GitHub release. The same workflow then:
    - runs the full CI workflow against the release commit,
    - builds the sdist and wheel once, checks their metadata and that their version matches the tag, and smoke-tests the installed wheel,
@@ -42,7 +42,7 @@ remain separate checks.
 These need the repository owner; the workflows cannot do them.
 
 1. **PyPI trusted publisher.** On [pypi.org](https://pypi.org/manage/account/publishing/), add a *pending publisher*: PyPI project name `skillsinc`, owner `mikejhill`, repository `skillsinc`, workflow `release.yml`, environment `pypi`.
-2. **Release App.** Add this repository to the owner's release App installation. Confirm the `main` environment allows only the `main` branch, store the App's private key as environment secret `RELEASE_APP_PRIVATE_KEY` in it, and only then set repository variable `RELEASE_APP_CLIENT_ID`: once the variable exists the workflow uses the App, and a missing key fails the token step instead of falling back. Without the variable, the workflow uses `GITHUB_TOKEN` and dispatches checks itself.
+2. **Release App.** Add this repository to the owner's release App installation. Confirm the `main` environment allows only the `main` branch, store the App's private key as environment secret `RELEASE_APP_PRIVATE_KEY` in it, and only then set repository variable `RELEASE_APP_CLIENT_ID`. The App is required: the workflow declares `RELEASE_IDENTITY: app`, so a missing variable or key fails the token step and Release Please does not run. There is no `GITHUB_TOKEN` fallback.
 3. **Let Actions open pull requests.** Settings → Actions → General → Workflow permissions → enable *Allow GitHub Actions to create and approve pull requests*.
 4. **Optional: TestPyPI dry run.** Add the same pending publisher on [test.pypi.org](https://test.pypi.org/manage/account/publishing/) with environment `testpypi`, then run **Actions → Release → Run workflow** with *testpypi* checked to publish the current `main` there.
 5. **Optional: release approval.** Add a required reviewer to the `pypi` environment (created by the first run) so publishing waits for an approval.
@@ -58,7 +58,7 @@ The `Protected main` ruleset needs no bypass: release-please changes `main` only
 
 The release tag must resolve to the workflow commit and be an ancestor of `main`. Reusable CI checks out that immutable SHA, the distribution build checks out the same SHA, and publishers consume the artifact ID from that build in the same run. The provenance context therefore identifies the tested and packaged commit. An unpublished older tag cannot be backfilled from a newer main run; retry its original release run instead. Existing PyPI and TestPyPI environment approval settings remain in force.
 
-The workflow fails closed if the generated version PR contains source, workflow, dependency, rename, executable or symlink changes. Review unexpected generator changes before updating the validator. Dispatch checks still have the ordinary CI permissions; the native CodeQL upload retains its existing narrow permission and analysis mode. Check association for a newly generated bot PR must be verified before relying on unattended releases. No release PR is automatically merged.
+The workflow fails closed if the generated version PR contains source, workflow, dependency, rename, executable or symlink changes. Review unexpected generator changes before updating the validator. Release PR checks have the ordinary CI permissions; the native CodeQL upload retains its existing narrow permission and analysis mode. Check association for a newly generated bot PR must be verified before relying on unattended releases. No release PR is automatically merged.
 
 The expected generated branch is `release-please--branches--main--components--skillsinc`,
 matching the configured `skillsinc` package. Changing the package or generator's branch
