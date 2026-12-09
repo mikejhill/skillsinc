@@ -7,6 +7,10 @@ const OWNER = "mikejhill";
 // Runs this workflow dispatches with GITHUB_TOKEN report this actor.
 const ACTIONS_BOT_LOGIN = "github-actions[bot]";
 const TAG_RUN_ACTORS = Object.freeze([OWNER, ACTIONS_BOT_LOGIN]);
+// The release App merges the version PR when auto-merge is armed, so its push to
+// main must run the release. Pushes to main come only from merged pull requests.
+const RELEASE_APP_LOGIN = "mikejhill-release[bot]";
+const MAIN_PUSH_ACTORS = Object.freeze([OWNER, RELEASE_APP_LOGIN]);
 
 class ReleaseBoundary {
   static version(value) {
@@ -79,7 +83,8 @@ class ReleaseBoundary {
 
   static async context({ github, context }) {
     assert.equal(context.repo.owner, OWNER);
-    assert.equal(context.actor, OWNER);
+    assert.equal(context.eventName, "push", "The writer runs only on a push to main");
+    assert.ok(MAIN_PUSH_ACTORS.includes(context.actor), `Main pushes release only from the owner or the release App, not ${context.actor}`);
     assert.equal(context.ref, "refs/heads/main");
     this.sha(context.sha);
     const { data } = await github.rest.repos.getBranch({ ...context.repo, branch: "main" });
@@ -155,8 +160,13 @@ class ReleaseBoundary {
     assert.equal(context.repo.owner, OWNER);
     this.sha(context.sha);
     if (context.ref === "refs/heads/main") {
-      assert.equal(context.actor, OWNER);
-      assert.equal(triggeringActor, OWNER);
+      // A TestPyPI dispatch is the owner's; a push is the owner's or the release App's merge.
+      const actors = testpypi ? [OWNER] : MAIN_PUSH_ACTORS;
+      assert.equal(context.eventName, testpypi ? "workflow_dispatch" : "push",
+        testpypi ? "TestPyPI runs only from a dispatch" : "Main releases run only on a push");
+      for (const actor of [context.actor, triggeringActor]) {
+        assert.ok(actors.includes(actor), `Main runs start only from ${actors.join(" or ")}, not ${actor}`);
+      }
       return this.mainTarget({ github, context, core }, testpypi);
     }
     assert.match(context.ref, /^refs\/tags\/v/, "Release runs only from main or a v* tag");
