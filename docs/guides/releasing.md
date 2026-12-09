@@ -67,7 +67,7 @@ The workflow fails closed if the generated version PR contains source, workflow,
 | Tagged, and the failure comes from the tagged source | Fix it on `main` with a `fix:` commit and release the next patch version. Rebuilding the same tag rebuilds the same defect |
 | Files attached, PyPI publish failed | Re-run the failed *Publish to PyPI* job, which reuses the run's built files |
 
-While the current release has no attached files, every push to `main` hands it off to a tag run again. Version tags are immutable; never delete or move one. Tags created before [decision 0031](../decisions/0031-release-tag-handoff.md) carry the older workflow and cannot be rebuilt by a tag run.
+Until both distributions are attached to the current release, every push to `main` hands it off to a tag run again. Version tags are immutable; never delete or move one. Tags created before [decision 0031](../decisions/0031-release-tag-handoff.md) carry the older workflow and cannot be rebuilt by a tag run.
 
 The expected generated branch is `release-please--branches--main--components--skillsinc`,
 matching the configured `skillsinc` package. Changing the package or generator's branch

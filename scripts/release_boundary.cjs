@@ -134,6 +134,10 @@ class ReleaseBoundary {
     core.info(`Verified PR #${pr.number} at ${pr.head.sha}; the release App's PR events start its checks`);
   }
 
+  static distributions(version) {
+    return [`skillsinc-${version}-py3-none-any.whl`, `skillsinc-${version}.tar.gz`];
+  }
+
   static async manifestVersion(github, repository, ref) {
     const manifest = JSON.parse(await this.content(github, repository, ".release-please-manifest.json", ref));
     assert.deepEqual(Object.keys(manifest), ["."]);
@@ -173,7 +177,9 @@ class ReleaseBoundary {
     let release;
     try { release = (await github.rest.repos.getReleaseByTag({ ...context.repo, tag: `v${version}` })).data; }
     catch (error) { if (error.status !== 404) throw error; core.setOutput("mode", "none"); return; }
-    if (release.assets.length !== 0) { core.setOutput("mode", "none"); return; }
+    // Both distributions attached means the run reached PyPI; a partial set is retried.
+    const attached = new Set(release.assets.map(asset => asset.name));
+    if (this.distributions(version).every(name => attached.has(name))) { core.setOutput("mode", "none"); return; }
     const tag = release.tag_name;
     const { sha, ancestor } = await this.tagCommit(github, context.repo, tag);
     this.target(version, tag, sha, ancestor);

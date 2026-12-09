@@ -156,11 +156,17 @@ test('an older tag hands off to a run on the tag instead of publishing', async (
     { owner: 'mikejhill', repo: 'skillsinc', workflow_id: 'release.yml', ref: 'v0.2.2' });
 });
 
-test('a release with attached files is not rebuilt from main', async () => {
-  const a = api({ tagSha: other, assets: [{ name: 'x.whl' }] });
+test('a release with both distributions attached is not rebuilt from main', async () => {
+  const a = api({ tagSha: other, assets: [{ name: 'skillsinc-0.2.2-py3-none-any.whl' }, { name: 'skillsinc-0.2.2.tar.gz' }] });
   await B.releaseTarget({ context: ctx(), core: a.core, github: a.github }, owner);
   assert.equal(a.outputs.mode, 'none');
   assert.ok(!a.calls.some(([kind]) => kind === 'dispatch'));
+});
+
+test('a partially attached release is handed off again', async () => {
+  const a = api({ tagSha: other, assets: [{ name: 'skillsinc-0.2.2-py3-none-any.whl' }] });
+  await B.releaseTarget({ context: ctx(), core: a.core, github: a.github }, owner);
+  assert.equal(a.outputs.mode, 'handoff');
 });
 
 test('an older tag outside main is neither handed off nor published', async () => {
