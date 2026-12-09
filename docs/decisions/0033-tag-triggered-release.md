@@ -22,5 +22,5 @@ Decisions 0016 and 0031 built the release inside the `main` push run. When anoth
 ## Consequences
 
 - No hand-off, no `github-actions[bot]`, and no `actions: write` in the release workflow.
-- A tag created outside the App cannot exist under the rulesets; if one did, it could publish only a commit already on `main` with a matching manifest version.
+- A tag run loads `release.yml` from the tagged commit, so the tag rulesets, not the workflow's own tag check, are what keep a tag run to a tag the App created. The tag check catches mistakes.
 - Release builds no longer share the `main` queue, so a burst of pushes cannot delay or redirect a release.
