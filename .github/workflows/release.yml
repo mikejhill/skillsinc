@@ -24,8 +24,10 @@ concurrency:
 jobs:
   release-please:
     name: Version and changelog
-    if: github.ref == 'refs/heads/main' && github.actor == 'mikejhill' && github.triggering_actor == 'mikejhill'
-      && github.event_name == 'push'
+    # The owner's merge, or the release App's auto-merge of the version PR.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' &&
+      contains(fromJSON('["mikejhill","mikejhill-release[bot]"]'), github.actor) &&
+      contains(fromJSON('["mikejhill","mikejhill-release[bot]"]'), github.triggering_actor)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Holds RELEASE_APP_PRIVATE_KEY; its branch policy releases it only to runs on main.
@@ -91,11 +93,13 @@ jobs:
         esac
     - name: Install integrity-locked release tool without package scripts
       run: npm ci --prefix .github/release-tools --ignore-scripts --no-audit --no-fund
+    # The release App creates the tag: the "Release tag creation" ruleset lets only
+    # the release App create v* tags, so GITHUB_TOKEN would be refused.
     - name: Tag a merged version PR
       run: node .github/release-tools/node_modules/release-please/build/src/bin/release-please.js github-release
         --token="$TOKEN" --repo-url="$GITHUB_REPOSITORY" --target-branch=main
       env:
-        TOKEN: ${{ github.token }}
+        TOKEN: ${{ steps.app-token.outputs.token }}
     - name: Open or update version PR
       run: node .github/release-tools/node_modules/release-please/build/src/bin/release-please.js release-pr --token="$TOKEN"
         --repo-url="$GITHUB_REPOSITORY" --target-branch=main
@@ -139,13 +143,15 @@ jobs:
   target:
     name: Validate release source
     needs: release-please
-    # Main: the owner's push after tagging, or the owner's TestPyPI dispatch. Tag: a
+    # Main: a push (the owner's merge or the release App's) after tagging, or the owner's TestPyPI dispatch. Tag: a
     # dispatch on a v* tag by the owner or by this workflow's hand-off (GITHUB_TOKEN).
     if: >-
       !cancelled() && (
-        (github.ref == 'refs/heads/main' && github.actor == 'mikejhill' && github.triggering_actor == 'mikejhill' &&
-         ((github.event_name == 'push' && needs.release-please.result == 'success') ||
-          (github.event_name == 'workflow_dispatch' && inputs.testpypi))) ||
+        (github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.release-please.result == 'success' &&
+         contains(fromJSON('["mikejhill","mikejhill-release[bot]"]'), github.actor) &&
+         contains(fromJSON('["mikejhill","mikejhill-release[bot]"]'), github.triggering_actor)) ||
+        (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.testpypi &&
+         github.actor == 'mikejhill' && github.triggering_actor == 'mikejhill') ||
         (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v') && !inputs.testpypi &&
          contains(fromJSON('["mikejhill","github-actions[bot]"]'), github.actor) &&
          contains(fromJSON('["mikejhill","github-actions[bot]"]'), github.triggering_actor)))

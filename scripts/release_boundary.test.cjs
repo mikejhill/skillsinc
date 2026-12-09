@@ -43,7 +43,7 @@ test("accept a tag on main", () => B.target("0.2.2", "v0.2.2", sha, sha));
 test("reject tag outside main", () => assert.throws(() => B.target("0.2.2", "v0.2.2", sha, other)));
 test("reject mismatched version tag", () => assert.throws(() => B.target("0.2.2", "v9.0.0", sha, sha)));
 test("reject a mutable tag reference", () => assert.throws(() => B.target("0.2.2", "v0.2.2", "main", "main")));
-const ctx = () => ({ repo: {owner:'mikejhill', repo:'skillsinc'}, actor:'mikejhill', ref:'refs/heads/main', sha });
+const ctx = () => ({ repo: {owner:'mikejhill', repo:'skillsinc'}, actor:'mikejhill', ref:'refs/heads/main', eventName:'push', sha });
 test('writer refuses advanced main before any writer API', async () => {
   await assert.rejects(B.context({context:ctx(),github:{rest:{repos:{getBranch:async()=>({data:{commit:{sha:other}}})}}}}));
 });
@@ -213,4 +213,27 @@ for (const [name, context, options, fake] of [
 test('reject a main run re-run by the Actions bot', async () => {
   const a = api();
   await assert.rejects(B.releaseTarget({ context: ctx(), core: a.core, github: a.github }, { triggeringActor: 'github-actions[bot]' }));
+});
+
+test('the release App merge of the version PR runs the main release', async () => {
+  const app = { ...ctx(), actor: 'mikejhill-release[bot]' };
+  const getBranch = async () => ({ data: { commit: { sha } } });
+  await B.context({ context: app, github: { rest: { repos: { getBranch } } } });
+  const a = api();
+  await B.releaseTarget({ context: app, core: a.core, github: a.github }, { triggeringActor: 'mikejhill-release[bot]' });
+  assert.equal(a.outputs.mode, 'pypi');
+});
+
+test('main runs refuse other bots, non-push events, and App TestPyPI dispatches', async () => {
+  const getBranch = async () => ({ data: { commit: { sha } } });
+  for (const context of [{ ...ctx(), actor: 'github-actions[bot]' }, { ...ctx(), eventName: 'workflow_dispatch' }]) {
+    await assert.rejects(B.context({ context, github: { rest: { repos: { getBranch } } } }));
+  }
+  const a = api();
+  await assert.rejects(B.releaseTarget({ context: { ...ctx(), actor: 'github-actions[bot]' }, core: a.core, github: a.github },
+    { triggeringActor: 'github-actions[bot]' }));
+  await assert.rejects(B.releaseTarget({ context: { ...ctx(), eventName: 'workflow_dispatch' }, core: a.core, github: a.github }, owner));
+  const app = { ...ctx(), actor: 'mikejhill-release[bot]', eventName: 'workflow_dispatch' };
+  await assert.rejects(B.releaseTarget({ context: app, core: a.core, github: a.github },
+    { triggeringActor: 'mikejhill-release[bot]', testpypi: true }));
 });
