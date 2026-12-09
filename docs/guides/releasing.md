@@ -67,7 +67,7 @@ Only tag runs build and publish. A tag run's ref and commit are the tag's, so CI
 | Tag created, but no Release run on the tag (`startup_failure`, or none at all) | Fix the cause (for example the Actions policy), then `gh workflow run release.yml --ref vX.Y.Z` |
 | Files attached, PyPI publish failed | Re-run the failed *Publish to PyPI* job, which reuses the run's built files |
 
-Version tags are immutable; never delete or move one. A dispatch on a tag runs the workflow file as it was at that tag, so tags before 0.12.1 (decision 0033) cannot be rebuilt that way: their workflow builds only on `main`. For those, re-run the original run or ship a new patch release.
+Version tags are immutable; never delete or move one. A dispatch on a tag runs the workflow file as it was at that tag, so tags before 0.12.1 (decision 0033) cannot be rebuilt that way: their workflow builds only on `main`. For those, ship a new patch release.
 
 ### Tag a merged version PR by hand
 
@@ -80,4 +80,4 @@ Only the owner can do this, on their own machine, from an up-to-date `main` chec
 5. Publish: the tag created with your token starts the tag run; if it does not, `gh workflow run release.yml --ref vX.Y.Z`.
 6. Resume the writer: re-run the failed push run if its commit is still the tip of `main`; otherwise the next push to `main` runs it. Confirm the next version PR opens.
 
-The release branch is `release-please--branches--main--components--skillsinc`; the auto-merge step arms only the single open PR from that branch opened by the App whose every commit the App wrote. A push run whose commit is no longer the tip of `main` skips Release Please.
+The release branch is `release-please--branches--main--components--skillsinc`; the auto-merge step arms only the single open PR from that branch opened by the App, holding exactly one verified commit the App wrote, and only for that head commit. A push run whose commit is no longer the tip of `main` fails before Release Please; run the workflow for the newest commit instead.

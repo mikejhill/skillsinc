@@ -19,29 +19,9 @@ concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
 jobs:
-  main-tip:
-    name: Check this run is on the current main
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      current: ${{ steps.tip.outputs.current }}
-    steps:
-    # A queued or re-run push run for an older commit would write with that commit's
-    # release tooling against today's main; the run for the newest commit does the work.
-    - id: tip
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        tip=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
-        if [ "$tip" = "$GITHUB_SHA" ]; then current=true; else current=false; echo "main moved to $tip; skipping"; fi
-        echo "current=$current" >> "$GITHUB_OUTPUT"
   release-please:
     name: Version and changelog
-    needs: main-tip
-    if: needs.main-tip.outputs.current == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Holds RELEASE_APP_PRIVATE_KEY; its branch policy releases it only to runs on main.
@@ -50,6 +30,14 @@ jobs:
     permissions:
       contents: read
     steps:
+    # Every attempt, re-runs included: a run for an older commit would write with that
+    # commit's release tooling against today's main. The newest commit's run does the work.
+    - name: Require the current main
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tip=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
+        [ "$tip" = "$GITHUB_SHA" ] || { echo "::error::main moved to $tip; run the Release workflow for that commit instead"; exit 1; }
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         persist-credentials: false
@@ -131,13 +119,16 @@ jobs:
           --jq '[.[] | select(.isCrossRepository | not) | select(.author.login == env.APP_AUTHOR)]
             | if length == 1 then .[0].number else empty end')
         [ -z "$number" ] && { echo "No single release PR from the App; not arming auto-merge"; exit 0; }
-        # Only a PR whose every commit the App wrote through the API (verified, committed by web-flow) merges itself.
-        own=$(gh api "repos/$repo/pulls/$number/commits?per_page=100" --jq 'all(.[]; .author.login == env.APP_LOGIN and .committer.login == "web-flow" and .commit.verification.verified)')
-        [ "$own" = true ] || { echo "::warning::Release PR #$number has commits not written by the App; not arming auto-merge"; exit 0; }
+        # Only Release Please's single verified commit, written by the App, merges itself.
+        HEAD_SHA=$(gh api "repos/$repo/pulls/$number" --jq .head.sha)
+        export HEAD_SHA
+        own=$(gh api "repos/$repo/pulls/$number/commits" --jq \
+          'length == 1 and .[0].sha == env.HEAD_SHA and .[0].author.login == env.APP_LOGIN and .[0].commit.verification.verified')
+        [ "$own" = true ] || { echo "::warning::Release PR #$number is not a single App commit; not arming auto-merge"; exit 0; }
         # Use a linear merge method the repository allows.
         method=$(gh api "repos/$repo" --jq 'if .allow_squash_merge then "--squash" elif .allow_rebase_merge then "--rebase" else "" end')
         [ -z "$method" ] && { echo "::warning::Neither squash nor rebase merging is enabled"; exit 0; }
-        gh pr merge "$number" --repo "$repo" --auto "$method"
+        gh pr merge "$number" --repo "$repo" --auto --match-head-commit "$HEAD_SHA" "$method"
   target:
     name: Check the release tag
     # The App's tag push, or the owner's recovery dispatch on a tag.

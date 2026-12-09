@@ -17,4 +17,4 @@ SkillSinc syncs one library of agent customizations (skills, instructions, agent
 - Update the matching guide when behavior changes; record scope changes as a new file in `docs/decisions/`.
 - After editing `README.md`, run `uv run poe pypi-readme`; PyPI publishes the generated `README.pypi.md`.
 - Conventional Commit PR titles; they drive the version and the generated `CHANGELOG.md`, so never edit the changelog by hand ([releasing](docs/guides/releasing.md)).
-- Workflows may use only GitHub-owned actions, `astral-sh/setup-uv`, `pypa/gh-action-pypi-publish`, and `github/codeql-action`; put other CI logic in `scripts/` or run a pinned CLI (release-please runs through `npx`).
+- Workflows may use only GitHub-owned actions, `astral-sh/setup-uv`, `pypa/gh-action-pypi-publish`, and `github/codeql-action`; put other CI logic in `scripts/` or run a pinned CLI (release-please runs through `npx`). The short release checks in `release.yml` stay inline ([decision 0033](docs/decisions/0033-tag-triggered-release.md)).

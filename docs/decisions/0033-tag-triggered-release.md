@@ -17,6 +17,7 @@ Decisions 0016 and 0031 built the release inside the `main` push run. When anoth
 - **A tag run builds exactly its tag.** Its ref and commit are the tag's. It checks that the tag is a SemVer tag on `main` whose manifest names the same version, then runs CI, builds once, attests, attaches, and publishes to PyPI. Recovery is a dispatch on the tag, which is the same run.
 - **One release identity.** The App starts both runs, so the Actions policy for `release.yml` admits only the owner and the App.
 - **The release-boundary script is removed.** The rulesets, the protected `main`, the release PR's required checks, the Actions policy, and the tag check above cover what it enforced. The release PR's content is no longer diff-checked: only the App writes its branch.
+- **Release checks stay inline.** The tag, ancestry, manifest, current-main, and single-App-commit checks are a few lines of shell in `release.yml`, not a tested script.
 - **The `pypi` environment allows only `v*` tags.** The TestPyPI dry run from `main` is dropped.
 
 ## Consequences
