@@ -19,9 +19,29 @@ concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
 jobs:
+  main-tip:
+    name: Check this run is on the current main
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      current: ${{ steps.tip.outputs.current }}
+    steps:
+    # A queued or re-run push run for an older commit would write with that commit's
+    # release tooling against today's main; the run for the newest commit does the work.
+    - id: tip
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tip=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
+        if [ "$tip" = "$GITHUB_SHA" ]; then current=true; else current=false; echo "main moved to $tip; skipping"; fi
+        echo "current=$current" >> "$GITHUB_OUTPUT"
   release-please:
     name: Version and changelog
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: main-tip
+    if: needs.main-tip.outputs.current == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Holds RELEASE_APP_PRIVATE_KEY; its branch policy releases it only to runs on main.
@@ -100,6 +120,7 @@ jobs:
         BOT_TOKEN: ${{ steps.app-token.outputs.token }}
         BRANCH: release-please--branches--main--components--skillsinc
         APP_AUTHOR: app/${{ steps.app-token.outputs.app-slug }}
+        APP_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
       run: |
         export GH_TOKEN=$BOT_TOKEN
         repo=$GITHUB_REPOSITORY
@@ -110,6 +131,9 @@ jobs:
           --jq '[.[] | select(.isCrossRepository | not) | select(.author.login == env.APP_AUTHOR)]
             | if length == 1 then .[0].number else empty end')
         [ -z "$number" ] && { echo "No single release PR from the App; not arming auto-merge"; exit 0; }
+        # Only a PR whose every commit the App wrote through the API (verified, committed by web-flow) merges itself.
+        own=$(gh api "repos/$repo/pulls/$number/commits?per_page=100" --jq 'all(.[]; .author.login == env.APP_LOGIN and .committer.login == "web-flow" and .commit.verification.verified)')
+        [ "$own" = true ] || { echo "::warning::Release PR #$number has commits not written by the App; not arming auto-merge"; exit 0; }
         # Use a linear merge method the repository allows.
         method=$(gh api "repos/$repo" --jq 'if .allow_squash_merge then "--squash" elif .allow_rebase_merge then "--rebase" else "" end')
         [ -z "$method" ] && { echo "::warning::Neither squash nor rebase merging is enabled"; exit 0; }
@@ -129,7 +153,7 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: |
         tag=$GITHUB_REF_NAME
-        [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::Not a release tag: $tag"; exit 1; }
+        [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || { echo "::error::Not a release tag: $tag"; exit 1; }
         status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)
         [[ "$status" == ahead || "$status" == identical ]] || { echo "::error::$tag is not on main"; exit 1; }
         manifest=$(gh api "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=$GITHUB_SHA" --jq '.content' | base64 -d | jq -r '.["."]')
