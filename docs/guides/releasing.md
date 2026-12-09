@@ -9,13 +9,13 @@ The version-only diff and single-parent checks still run on every update.
 ## How a release happens
 
 1. Pull requests are squash-merged into `main`; the PR title (checked by CI) becomes the commit message.
-2. On every push to `main`, the **Release** workflow opens or updates a release pull request titled `chore: release X.Y.Z`. It bumps the version in `pyproject.toml`, `uv.lock`, and `.release-please-manifest.json`, and writes the release's `CHANGELOG.md` entry. The writer runs only for the owner's push to `main`, as the owner's release GitHub App; without the App the Release job fails before Release Please runs. It then verifies the PR owner (the release App's bot, resolved by its id, or the GitHub Actions bot), same-repository release branch, current base and single generated commit, and an exact four-file version-only diff. The App-opened PR starts **CI** and **Security** through its own PR events. The writer never approves held workflow runs or merges the PR.
-3. Merging the release pull request tags `vX.Y.Z` and creates the GitHub release. The same workflow then:
-   - runs the full CI workflow against the release commit,
+2. On every push to `main`, the **Release** workflow opens or updates a release pull request titled `chore: release X.Y.Z`. It bumps the version in `pyproject.toml`, `uv.lock`, and `.release-please-manifest.json`, and writes the release's `CHANGELOG.md` entry. The writer runs only for the owner's push to `main`, as the owner's release GitHub App; without the App the Release job fails before Release Please runs. It then verifies the PR owner (the release App's bot, resolved by its id), same-repository release branch, current base and single generated commit, and an exact four-file version-only diff. The App-opened PR starts **CI** and **Security** through its own PR events. The writer never approves held workflow runs or merges the PR.
+3. Merging the release pull request tags `vX.Y.Z` and creates the GitHub release. If the tag names this run's commit, the same run continues; if another push ran first and the tag names an older commit, the run dispatches the workflow on the tag and stops, and that tag run continues ([decision 0031](../decisions/0031-release-tag-handoff.md)). The run that continues:
+   - runs the full CI workflow against the tagged commit,
    - builds the sdist and wheel once, checks their metadata and that their version matches the tag, and smoke-tests the installed wheel,
    - creates build-provenance attestations,
-   - publishes to PyPI with trusted publishing (no API tokens; PEP 740 attestations included),
-   - attaches the distributions to the GitHub release.
+   - attaches the distributions to the GitHub release, keeping any identical file already attached,
+   - publishes to PyPI with trusted publishing (no API tokens; PEP 740 attestations included).
 
 The `CHANGELOG.md` date is the day release-please last regenerated the release pull request, which happens only on a push to `main`. A release PR merged days later keeps the older date (0.6.0 is dated 2026-11-12 but was released 2026-11-19), and `CHANGELOG.md` is never edited by hand, so merge release PRs promptly; the GitHub release and PyPI show the real publication date.
 
@@ -41,11 +41,10 @@ remain separate checks.
 
 These need the repository owner; the workflows cannot do them.
 
-1. **PyPI trusted publisher.** On [pypi.org](https://pypi.org/manage/account/publishing/), add a *pending publisher*: PyPI project name `skillsinc`, owner `mikejhill`, repository `skillsinc`, workflow `release.yml`, environment `pypi`.
+1. **PyPI trusted publisher.** On [pypi.org](https://pypi.org/manage/account/publishing/), add a *pending publisher*: PyPI project name `skillsinc`, owner `mikejhill`, repository `skillsinc`, workflow `release.yml`, environment `pypi`. The `pypi` and `testpypi` environments allow deployments from `main` and from `v*` tags, so tag runs can publish.
 2. **Release App.** Add this repository to the owner's release App installation. Confirm the `main` environment allows only the `main` branch, store the App's private key as environment secret `RELEASE_APP_PRIVATE_KEY` in it, and only then set repository variable `RELEASE_APP_CLIENT_ID`. The App is required: the workflow declares `RELEASE_IDENTITY: app`, so a missing variable or key fails the token step and Release Please does not run. There is no `GITHUB_TOKEN` fallback.
-3. **Let Actions open pull requests.** Settings → Actions → General → Workflow permissions → enable *Allow GitHub Actions to create and approve pull requests*.
-4. **Optional: TestPyPI dry run.** Add the same pending publisher on [test.pypi.org](https://test.pypi.org/manage/account/publishing/) with environment `testpypi`, then run **Actions → Release → Run workflow** with *testpypi* checked to publish the current `main` there.
-5. **Optional: release approval.** Add a required reviewer to the `pypi` environment (created by the first run) so publishing waits for an approval.
+3. **Optional: TestPyPI dry run.** Add the same pending publisher on [test.pypi.org](https://test.pypi.org/manage/account/publishing/) with environment `testpypi`, then run **Actions → Release → Run workflow** with *testpypi* checked to publish the current `main` there.
+4. **Optional: release approval.** Add a required reviewer to the `pypi` environment (created by the first run) so publishing waits for an approval.
 
 The `Protected main` ruleset needs no bypass: release-please changes `main` only through its pull request, and the `Immutable version tags` ruleset allows creating new tags.
 
@@ -56,9 +55,19 @@ The `Protected main` ruleset needs no bypass: release-please changes `main` only
 
 ## Commit and artifact boundary
 
-The release tag must resolve to the workflow commit and be an ancestor of `main`. Reusable CI checks out that immutable SHA, the distribution build checks out the same SHA, and publishers consume the artifact ID from that build in the same run. The provenance context therefore identifies the tested and packaged commit. An unpublished older tag cannot be backfilled from a newer main run; retry its original release run instead. Existing PyPI and TestPyPI environment approval settings remain in force.
+The build target is the release tag's commit, which must be an ancestor of `main`. A push run builds only when the tag names its own commit; otherwise it hands off to a run dispatched on the tag, so the run's workflow ref and commit, and therefore the provenance, are the tag's. A tag run is accepted only from a dispatch by the owner or by this workflow, for a SemVer tag with a GitHub release, whose tagged manifest names the same version. Reusable CI checks out that immutable SHA, the distribution build checks out the same SHA and verifies it, and publishers consume the artifact ID from that build in the same run. Existing PyPI and TestPyPI environment approval settings remain in force.
 
-The workflow fails closed if the generated version PR contains source, workflow, dependency, rename, executable or symlink changes. Review unexpected generator changes before updating the validator. Release PR checks have the ordinary CI permissions; the native CodeQL upload retains its existing narrow permission and analysis mode. Check association for a newly generated bot PR must be verified before relying on unattended releases. No release PR is automatically merged.
+The workflow fails closed if the generated version PR contains source, workflow, dependency, rename, executable or symlink changes. Review unexpected generator changes before updating the validator. Release PR checks have the ordinary CI permissions; the native CodeQL upload retains its existing narrow permission and analysis mode. With repository variable `RELEASE_AUTO_MERGE` set to `true`, the release App arms auto-merge on the release PR, so it merges once its required checks pass.
+
+## Recovery
+
+| Failure | Action |
+| --- | --- |
+| Tagged, but CI, the build, or attaching failed for a transient reason | `gh workflow run release.yml --ref vX.Y.Z`. Attached files with the same digest are kept; a rebuild that produces different bytes stops before PyPI |
+| Tagged, and the failure comes from the tagged source | Fix it on `main` with a `fix:` commit and release the next patch version. Rebuilding the same tag rebuilds the same defect |
+| Files attached, PyPI publish failed | Re-run the failed *Publish to PyPI* job, which reuses the run's built files |
+
+Until both distributions are attached to the current release, every push to `main` hands it off to a tag run again. Version tags are immutable; never delete or move one. Tags created before [decision 0031](../decisions/0031-release-tag-handoff.md) carry the older workflow and cannot be rebuilt by a tag run.
 
 The expected generated branch is `release-please--branches--main--components--skillsinc`,
 matching the configured `skillsinc` package. Changing the package or generator's branch
