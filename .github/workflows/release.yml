@@ -24,7 +24,6 @@ jobs:
     # Holds RELEASE_APP_PRIVATE_KEY; its branch policy releases it only to runs on main.
     environment: main
     permissions:
-      actions: write
       contents: write
       issues: write
       pull-requests: write
@@ -56,6 +55,11 @@ jobs:
         permission-contents: write
         permission-pull-requests: write
         permission-issues: write
+    - name: Require the release App
+      if: steps.app-token.outputs.token == ''
+      run: |
+        echo "::error::release App not configured"
+        exit 1
     - name: Install integrity-locked release tool without package scripts
       run: npm ci --prefix .github/release-tools --ignore-scripts --no-audit --no-fund
     - name: Tag a merged version PR
@@ -67,9 +71,8 @@ jobs:
       run: node .github/release-tools/node_modules/release-please/build/src/bin/release-please.js release-pr --token="$TOKEN"
         --repo-url="$GITHUB_REPOSITORY" --target-branch=main
       env:
-        TOKEN: ${{ steps.app-token.outputs.token || github.token }}
-    # Verifies the version PR for both identities. Checks are dispatched only on the
-    # GITHUB_TOKEN fallback; the release App's PR events start them.
+        TOKEN: ${{ steps.app-token.outputs.token }}
+    # Verifies the version PR; the release App's PR events start its checks.
     - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
       env:
         APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
@@ -77,11 +80,11 @@ jobs:
         script: |
           const { ReleaseBoundary } = require('./scripts/release_boundary.cjs');
           const appSlug = process.env.APP_SLUG || "";
-          await ReleaseBoundary.versionPr({github, context, core}, {appSlug, dispatch: appSlug === ""});
-      name: Verify the version PR; dispatch checks only on the fallback
+          await ReleaseBoundary.versionPr({github, context, core}, {appSlug});
+      name: Verify the version PR
     # Opt-in: the release PR merges itself, as the release App, once its required
     # checks pass. A merge made with GITHUB_TOKEN would not start this workflow, so
-    # nothing would build the release; without the App this step only warns.
+    # nothing would build the release.
     - name: Arm auto-merge on the release PR
       if: vars.RELEASE_AUTO_MERGE == 'true'
       # Optional: a failure here must not fail the job that gates this run's release.
@@ -91,7 +94,6 @@ jobs:
         BRANCH: release-please--branches--main--components--skillsinc
         APP_AUTHOR: app/${{ steps.app-token.outputs.app-slug }}
       run: |
-        [ -z "$BOT_TOKEN" ] && { echo "::warning::RELEASE_AUTO_MERGE needs the release App"; exit 0; }
         export GH_TOKEN=$BOT_TOKEN
         repo=$GITHUB_REPOSITORY
         # The release-pr command reports no PR number: accept exactly one open PR
