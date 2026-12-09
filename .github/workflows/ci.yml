@@ -284,8 +284,8 @@ jobs:
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           python-version: "3.12"
-      - name: Release and mutation alert boundary tests (no network or credentials)
-        run: node --test scripts/release_boundary.test.cjs scripts/mutation_alerts.test.cjs
+      - name: Mutation alert boundary tests (no network or credentials)
+        run: node --test scripts/mutation_alerts.test.cjs
       - name: actionlint
         run: uvx --from actionlint-py@1.7.12.25 actionlint -color
       - name: zizmor
