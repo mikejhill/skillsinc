@@ -11,7 +11,7 @@ const GHSA_ID = /^GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}$/;
 const ADVISORY_URL = /^https:\/\/github\.com\/advisories\/(GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$/;
 const plainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const level = severity => {
-  if (!Object.hasOwn(LEVELS, severity)) throw new Error(`Unknown severity: ${JSON.stringify(severity)}`);
+  if (typeof severity !== 'string' || !Object.hasOwn(LEVELS, severity)) throw new Error(`Unknown severity: ${JSON.stringify(severity)}`);
   return LEVELS[severity];
 };
 
@@ -21,12 +21,19 @@ function realDate(text) {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text;
 }
 
-// Return one record per advisory occurrence, after checking that every vulnerable
-// package in the report resolves to concrete advisories that explain its severity.
-function advisories(report) {
-  if (!plainObject(report) || report.auditReportVersion !== 2 || !plainObject(report.vulnerabilities)
-      || !plainObject(report.metadata?.vulnerabilities)) {
+// Return one record per advisory occurrence, after checking that the report covers
+// every locked package and that every vulnerable package resolves to concrete
+// advisories that explain its severity. `id` is null unless the advisory URL is
+// exactly a GitHub advisory, and only an exact ID can match an exception.
+function advisories(report, lockedPackages) {
+  if (!plainObject(report) || Object.hasOwn(report, 'error') || report.auditReportVersion !== 2
+      || !plainObject(report.vulnerabilities) || !plainObject(report.metadata?.vulnerabilities)
+      || !plainObject(report.metadata?.dependencies)) {
     throw new Error(`npm audit did not produce a version 2 report: ${JSON.stringify(report?.error ?? report)?.slice(0, 500)}`);
+  }
+  const covered = report.metadata.dependencies.total;
+  if (!Number.isSafeInteger(covered) || covered < 1 || covered !== lockedPackages) {
+    throw new Error(`npm audit covered ${covered} packages, but the lockfile holds ${lockedPackages}`);
   }
   const vulnerabilities = report.vulnerabilities;
   const names = Object.keys(vulnerabilities);
@@ -45,10 +52,10 @@ function advisories(report) {
         if (!Object.hasOwn(vulnerabilities, via)) throw new Error(`${name} refers to ${via}, which the report does not list`);
         continue;
       }
-      const id = ADVISORY_URL.exec(plainObject(via) && typeof via.url === 'string' ? via.url : '')?.[1];
-      if (!id || via.name !== name) throw new Error(`${name} has an advisory without a GitHub advisory URL: ${JSON.stringify(via)}`);
+      if (!plainObject(via) || via.name !== name) throw new Error(`${name} has a malformed advisory: ${JSON.stringify(via)}`);
       level(via.severity);
-      occurrences.push({id, package: name, severity: via.severity, title: String(via.title ?? '')});
+      const id = ADVISORY_URL.exec(typeof via.url === 'string' ? via.url : '')?.[1] ?? null;
+      occurrences.push({id, url: String(via.url ?? ''), package: name, severity: via.severity, title: String(via.title ?? '')});
     }
   }
   const metadata = report.metadata.vulnerabilities;
@@ -75,7 +82,7 @@ function advisories(report) {
   return occurrences;
 }
 
-function evaluate(report, exceptions, today, threshold = 'moderate') {
+function evaluate(report, exceptions, today, lockedPackages, threshold = 'moderate') {
   if (!Array.isArray(exceptions) || !realDate(today)) throw new Error('Invalid exceptions list or date');
   const accepted = new Map();
   for (const entry of exceptions) {
@@ -87,10 +94,10 @@ function evaluate(report, exceptions, today, threshold = 'moderate') {
   }
   const result = {failures: [], excepted: [], expired: [], unused: []};
   const used = new Set();
-  for (const advisory of advisories(report)) {
+  for (const advisory of advisories(report, lockedPackages)) {
     if (level(advisory.severity) < level(threshold)) continue;
     const key = `${advisory.id} ${advisory.package}`;
-    const entry = accepted.get(key);
+    const entry = advisory.id === null ? undefined : accepted.get(key);
     if (!entry) { result.failures.push(advisory); continue; }
     used.add(key);
     (entry.expires < today ? result.expired : result.excepted).push({...advisory, expires: entry.expires});
@@ -102,20 +109,27 @@ function evaluate(report, exceptions, today, threshold = 'moderate') {
 // Workflow-command data must stay on one line, or a crafted title could add a command.
 const escape = text => String(text).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 
-function main([reportPath, exceptionsPath]) {
-  const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
-  const {exceptions} = JSON.parse(fs.readFileSync(exceptionsPath, 'utf8'));
+// npm audit counts every installed package of the lockfile, not the root project.
+function lockedPackageCount(lockfile) {
+  if (!plainObject(lockfile?.packages)) throw new Error('The lockfile has no packages map');
+  return Object.keys(lockfile.packages).filter(path => path !== '').length;
+}
+
+function main([reportPath, exceptionsPath, lockfilePath]) {
+  const read = path => JSON.parse(fs.readFileSync(path, 'utf8'));
+  const {exceptions} = read(exceptionsPath);
   const today = new Date().toISOString().slice(0, 10);
-  const result = evaluate(report, exceptions, today);
-  const line = a => escape(`${a.id} ${a.package} (${a.severity}): ${a.title}`);
-  for (const a of result.excepted) console.log(`Accepted until ${a.expires}: ${line(a)}`);
+  const result = evaluate(read(reportPath), exceptions, today, lockedPackageCount(read(lockfilePath)));
+  // Advisory titles are third-party text: print them only as escaped annotation data.
+  const line = a => escape(`${a.id ?? a.url} ${a.package} (${a.severity}): ${a.title}`);
+  for (const a of result.excepted) console.log(`::notice::Accepted until ${a.expires}: ${line(a)}`);
   for (const key of result.unused) console.log(`::warning::Exception ${escape(key)} no longer matches any advisory; remove it.`);
   for (const a of result.expired) console.log(`::error::Exception expired on ${a.expires}: ${line(a)}`);
   for (const a of result.failures) console.log(`::error::${line(a)}`);
   return result.failures.length + result.expired.length === 0 ? 0 : 1;
 }
 
-module.exports = {advisories, evaluate, escape};
+module.exports = {advisories, evaluate, escape, lockedPackageCount};
 
 if (require.main === module) {
   try {

@@ -1,23 +1,34 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
-const {evaluate, escape} = require('./npm_audit_gate.cjs');
+const {evaluate, escape, lockedPackageCount} = require('./npm_audit_gate.cjs');
 
 const ID = 'GHSA-4x64-245j-54h4';
-const OTHER = 'GHSA-2xp8-p559-r942';
+const OTHER = 'GHSA-3924-r96c-gp9w';
 const TODAY = '2026-12-14';
+const LOCKED = 2;
 const exception = {id: ID, package: 'css-what', expires: '2027-03-14', reason: 'release-only tool'};
+const policy = JSON.parse(fs.readFileSync(path.join(__dirname, '../.github/release-tools/audit-exceptions.json'), 'utf8'));
+const ORDER = ['info', 'low', 'moderate', 'high', 'critical'];
 
-function advisory(id, severity = 'moderate', name = 'css-what') {
-  return {source: 1, name, dependency: name, title: `advisory ${id}`, url: `https://github.com/advisories/${id}`, severity};
+function advisory(id, severity = 'moderate', name = 'css-what', url = `https://github.com/advisories/${id}`) {
+  return {source: 1, name, dependency: name, title: `advisory ${id}`, url, severity};
 }
 
-// Build a report the way npm does: css-what holds the advisories, and the packages
-// above it reach them through string references, inheriting the highest severity.
+function withMetadata(value, total = LOCKED) {
+  const counts = {info: 0, low: 0, moderate: 0, high: 0, critical: 0};
+  for (const v of Object.values(value.vulnerabilities)) counts[v.severity] += 1;
+  return {...value, metadata: {vulnerabilities: {...counts, total: Object.keys(value.vulnerabilities).length},
+    dependencies: {prod: total, dev: 0, optional: 0, peer: 0, peerOptional: 0, total}}};
+}
+
+// Build a report the way npm does: css-what holds the advisories, and css-select
+// reaches them through a string reference, inheriting the highest severity.
 function report(advisories) {
-  const top = advisories.reduce((max, a) => ['low', 'moderate', 'high', 'critical'].indexOf(a.severity)
-    > ['low', 'moderate', 'high', 'critical'].indexOf(max) ? a.severity : max, 'low');
+  const top = advisories.reduce((max, a) => ORDER.indexOf(a.severity) > ORDER.indexOf(max) ? a.severity : max, 'low');
   const vulnerabilities = {};
   if (advisories.length) {
     vulnerabilities['css-what'] = {name: 'css-what', severity: top, via: advisories};
@@ -26,62 +37,74 @@ function report(advisories) {
   return withMetadata({auditReportVersion: 2, vulnerabilities});
 }
 
-function withMetadata(value) {
-  const counts = {info: 0, low: 0, moderate: 0, high: 0, critical: 0};
-  for (const v of Object.values(value.vulnerabilities)) counts[v.severity] += 1;
-  return {...value, metadata: {vulnerabilities: {...counts, total: Object.keys(value.vulnerabilities).length}}};
-}
+const run = (value, exceptions = [exception], today = TODAY) => evaluate(value, exceptions, today, LOCKED);
 
-test('a listed advisory passes until its expiry date and fails after it', () => {
-  const current = evaluate(report([advisory(ID)]), [exception], '2027-03-14');
-  assert.deepEqual([current.failures, current.expired, current.excepted.map(a => a.id)], [[], [], [ID]]);
-  assert.deepEqual(evaluate(report([advisory(ID)]), [exception], '2027-03-15').expired.map(a => a.id), [ID]);
+test('the checked-in policy accepts exactly the three css-what advisories until 2027-03-14', () => {
+  const ids = ['GHSA-4x64-245j-54h4', 'GHSA-2xp8-p559-r942', 'GHSA-9j36-46c5-8qff'];
+  assert.deepEqual(policy.exceptions.map(e => `${e.id} ${e.package} ${e.expires}`).sort(),
+    ids.map(id => `${id} css-what 2027-03-14`).sort());
+  const current = run(report(ids.map(id => advisory(id))), policy.exceptions, '2027-03-14');
+  assert.deepEqual([current.failures, current.expired, current.excepted.length], [[], [], 3]);
+  assert.equal(run(report(ids.map(id => advisory(id))), policy.exceptions, '2027-03-15').expired.length, 3);
+  assert.deepEqual(run(report([advisory(OTHER)]), policy.exceptions).failures.map(a => a.id), [OTHER]);
 });
 
 test('an unlisted moderate advisory fails', () => {
-  assert.deepEqual(evaluate(report([advisory(ID), advisory(OTHER)]), [exception], TODAY).failures.map(a => a.id), [OTHER]);
+  assert.deepEqual(run(report([advisory(ID), advisory(OTHER)])).failures.map(a => a.id), [OTHER]);
 });
 
 test('an exception for the same ID in another package does not apply', () => {
-  const result = evaluate(report([advisory(ID)]), [{...exception, package: 'css-select'}], TODAY);
-  assert.deepEqual(result.failures.map(a => a.id), [ID]);
+  assert.deepEqual(run(report([advisory(ID)]), [{...exception, package: 'css-select'}]).failures.map(a => a.id), [ID]);
 });
 
-test('a low advisory stays below the threshold', () => {
-  assert.deepEqual(evaluate(report([advisory(OTHER, 'low')]), [], TODAY).failures, []);
+test('an advisory without an exact GitHub advisory URL never matches an exception', () => {
+  const vendor = advisory(ID, 'moderate', 'css-what', `https://example.com/?ref=${ID}`);
+  assert.deepEqual(run(report([vendor])).failures.map(a => a.url), [vendor.url]);
+});
+
+test('advisories below the threshold pass, whatever their URL', () => {
+  const vendor = advisory('x', 'low', 'css-what', 'https://vendor.example/advisory/1');
+  assert.deepEqual(run(report([advisory(OTHER, 'low'), vendor]), []).failures, []);
 });
 
 test('a high occurrence still fails when a low one shares its ID', () => {
-  const both = report([advisory(OTHER, 'high'), advisory(OTHER, 'low')]);
-  assert.deepEqual(evaluate(both, [], TODAY).failures.map(a => a.severity), ['high']);
+  assert.deepEqual(run(report([advisory(OTHER, 'high'), advisory(OTHER, 'low')]), []).failures.map(a => a.severity), ['high']);
 });
 
 test('an exception that matches nothing is reported as unused', () => {
-  assert.deepEqual(evaluate(report([]), [exception], TODAY).unused, [`${ID} css-what`]);
+  assert.deepEqual(run(report([])).unused, [`${ID} css-what`]);
 });
 
-test('malformed reports fail closed', () => {
+test('malformed or incomplete reports fail closed', () => {
   const cases = {
-    'npm error': {error: {code: 'ENOAUDIT'}},
+    'npm error object': {error: {code: 'ENOAUDIT'}},
+    'error beside a normal report': {...report([]), error: {code: 'EAUDITNOPJSON'}},
     'array of vulnerabilities': {...report([]), vulnerabilities: []},
-    'metadata disagrees': {...report([]), metadata: {vulnerabilities: {info: 0, low: 0, moderate: 0, high: 1, critical: 0, total: 1}}},
+    'metadata disagrees': {...report([]), metadata: {...report([]).metadata,
+      vulnerabilities: {info: 0, low: 0, moderate: 0, high: 1, critical: 0, total: 1}}},
+    'no dependency coverage': {...report([]), metadata: {vulnerabilities: report([]).metadata.vulnerabilities}},
+    'covers fewer packages than locked': withMetadata({auditReportVersion: 2, vulnerabilities: {}}, 0),
     'package without via': withMetadata({auditReportVersion: 2, vulnerabilities: {x: {name: 'x', severity: 'high', via: []}}}),
     'dangling reference': withMetadata({auditReportVersion: 2, vulnerabilities: {x: {name: 'x', severity: 'high', via: ['gone']}}}),
     'severity not explained': withMetadata({auditReportVersion: 2, vulnerabilities: {
       x: {name: 'x', severity: 'high', via: ['y']}, y: {name: 'y', severity: 'low', via: [advisory(OTHER, 'low', 'y')]}}}),
-    'advisory URL with extra text': report([{...advisory(OTHER), url: `https://example.com/?ref=${ID}`}]),
     'missing severity': report([{...advisory(ID), severity: undefined}]),
+    'severity that is not a string': report([{...advisory(ID), severity: ['low']}]),
   };
   for (const [name, value] of Object.entries(cases)) {
-    assert.throws(() => evaluate(value, [exception], TODAY), Error, name);
+    assert.throws(() => run(value), Error, name);
   }
 });
 
 test('invalid exception entries are rejected', () => {
   for (const entry of [{...exception, reason: ''}, {...exception, expires: '2027-13-14'},
     {...exception, expires: '2027-02-30'}, {...exception, package: undefined}]) {
-    assert.throws(() => evaluate(report([]), [entry], TODAY), /Invalid exception/);
+    assert.throws(() => run(report([]), [entry]), /Invalid exception/);
   }
+});
+
+test('the locked package count excludes the root project', () => {
+  assert.equal(lockedPackageCount({packages: {'': {}, 'node_modules/a': {}, 'node_modules/b': {}}}), 2);
 });
 
 test('workflow-command data stays on one line', () => {
