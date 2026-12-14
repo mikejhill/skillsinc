@@ -110,6 +110,19 @@ test('malformed or incomplete reports fail closed', () => {
       'css-select': {name: 'css-select', severity: 'moderate', via: ['css-what']}}),
     'negative dependency counter': (() => { const r = report([]); r.metadata.dependencies.prod = -1; return r; })(),
     'effects that are not a list': (() => { const r = report([advisory(ID)]); r.vulnerabilities['css-what'].effects = null; return r; })(),
+    'cycle that reaches its advisory only through a milder package': entries({
+      'css-what': {name: 'css-what', severity: 'moderate', via: [advisory(ID)], effects: ['low-hop']},
+      'low-hop': {name: 'low-hop', severity: 'low', via: ['css-what'], effects: ['a']},
+      a: {name: 'a', severity: 'moderate', via: ['b', 'low-hop'], effects: ['b']},
+      b: {name: 'b', severity: 'moderate', via: ['a'], effects: ['a']}}),
+    'effect that does not cite the package': (() => {
+      const r = report([advisory(ID)]);
+      r.vulnerabilities['css-select'].via = ['css-what'];
+      r.vulnerabilities.other = {name: 'other', severity: 'moderate', via: ['css-select'], effects: []};
+      r.vulnerabilities['css-what'].effects = ['css-select', 'other'];
+      r.metadata.vulnerabilities.moderate += 1; r.metadata.vulnerabilities.total += 1;
+      return r;
+    })(),
     'dangling effect': entries({
       'css-what': {name: 'css-what', severity: 'moderate', via: [advisory(ID)], effects: ['release-please']}}),
   };
@@ -133,8 +146,8 @@ test('invalid exception entries are rejected', () => {
 });
 
 test('the locked package count excludes the root project and rejects unversioned entries', () => {
-  assert.equal(lockedPackageCount({packages: {'': {}, 'node_modules/a': {version: '1.0.0'}, 'node_modules/b': {version: '2.0.0'}}}), 2);
-  for (const version of [undefined, 'unknown', ' ', '1.2', '6.2.2-beta..1', '01.2.3']) {
+  assert.equal(lockedPackageCount({packages: {'': {}, 'node_modules/a': {version: '1.0.0'}, 'node_modules/b': {version: '9007199254740991.0.0-rc.1'}}}), 2);
+  for (const version of [undefined, 'unknown', ' ', '1.2', '6.2.2-beta..1', '01.2.3', '9007199254740992.0.0', `1.0.0-${'a'.repeat(260)}`]) {
     assert.throws(() => lockedPackageCount({packages: {'': {}, 'node_modules/a': {version}}}), /unversioned/, String(version));
   }
 });

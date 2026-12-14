@@ -55,8 +55,9 @@ function advisories(report, lockedPackages) {
     }
     if (!Array.isArray(vulnerability.effects)) throw new Error(`${name} has no effects list`);
     for (const effect of vulnerability.effects) {
-      if (typeof effect !== 'string' || !Object.hasOwn(vulnerabilities, effect)) {
-        throw new Error(`${name} affects ${JSON.stringify(effect)}, which the report does not list`);
+      if (typeof effect !== 'string' || !Object.hasOwn(vulnerabilities, effect)
+          || !Array.isArray(vulnerabilities[effect].via) || !vulnerabilities[effect].via.includes(name)) {
+        throw new Error(`${name} affects ${JSON.stringify(effect)}, which does not list ${name} as a cause`);
       }
     }
     for (const via of vulnerability.via) {
@@ -76,22 +77,21 @@ function advisories(report, lockedPackages) {
   }
   if (metadata.total !== names.length) throw new Error(`Report metadata total ${metadata.total} differs from ${names.length} entries`);
 
-  // A package is at least as severe as its own advisories, and no more severe than its
-  // most severe direct cause, checked at every hop. npm may rate a parent below its child.
-  // Each package must also reach a concrete advisory as severe as itself, so packages
-  // that only cite each other cannot hide a vulnerability.
-  const cause = name => Math.max(-1, ...vulnerabilities[name].via.map(via =>
-    level(typeof via === 'string' ? vulnerabilities[via].severity : via.severity)));
-  const reach = (name, seen = new Set()) => {
-    if (seen.has(name)) return -1;
+  // A package is at least as severe as its own advisories, and needs one path of packages
+  // at least as severe as itself that ends at a concrete advisory of that severity, so
+  // packages that cite each other or pass through a milder package explain nothing.
+  // npm may rate a parent below its child, so a lower parent is allowed.
+  const supported = (name, min, seen = new Set()) => {
+    if (seen.has(name)) return false;
     seen.add(name);
-    return Math.max(-1, ...vulnerabilities[name].via.map(via =>
-      typeof via === 'string' ? reach(via, seen) : level(via.severity)));
+    return vulnerabilities[name].via.some(via => typeof via === 'string'
+      ? level(vulnerabilities[via].severity) >= min && supported(via, min, seen)
+      : level(via.severity) >= min);
   };
   for (const name of names) {
     const own = Math.max(-1, ...vulnerabilities[name].via.filter(via => typeof via !== 'string').map(via => level(via.severity)));
     const severity = level(vulnerabilities[name].severity);
-    if (severity < own || severity > cause(name) || severity > reach(name)) {
+    if (severity < own || !supported(name, severity)) {
       throw new Error(`${name} is ${vulnerabilities[name].severity}, which its advisories do not explain`);
     }
   }
@@ -131,7 +131,8 @@ function lockedPackageCount(lockfile) {
   if (!plainObject(lockfile?.packages)) throw new Error('The lockfile has no packages map');
   const entries = Object.entries(lockfile.packages).filter(([path]) => path !== '');
   const unversioned = entries.filter(([, entry]) => !plainObject(entry) || typeof entry.version !== 'string'
-    || !SEMVER.test(entry.version));
+    || entry.version.length > 256 || !SEMVER.test(entry.version)
+    || entry.version.split(/[-+]/)[0].split('.').some(part => !Number.isSafeInteger(Number(part))));
   if (unversioned.length) throw new Error(`The audit cannot check unversioned lockfile entries: ${unversioned.map(([path]) => path).join(', ')}`);
   return entries.length;
 }
