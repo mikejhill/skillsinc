@@ -69,10 +69,11 @@ Version tags are immutable; never delete or move one. A dispatch on a tag runs t
 Only the owner can do this, on their own machine, from an up-to-date `main` checkout.
 
 1. Confirm the owner's token can change workflows: `gh auth status` must list the `workflow` scope (add it with `gh auth refresh -s workflow`). Tagging a commit whose workflow files differ from `main` needs it, and the ruleset bypass does not grant it.
-2. Add the Repository admin role as a bypass actor to the `Release tag creation` ruleset.
-3. Run `npx --yes release-please@17.12.0 github-release --token="$(gh auth token)" --repo-url=mikejhill/skillsinc --target-branch=main`. It tags the merged version PR's commit, creates its release, and labels the PR tagged.
-4. Remove the bypass and read the ruleset back, whether step 3 succeeded or not.
-5. Publish: the tag created with your token starts the tag run; if it does not, `gh workflow run release.yml --ref vX.Y.Z`.
-6. Resume the writer: re-run the failed push run if its commit is still the tip of `main`; otherwise the next push to `main` runs it. Confirm the next version PR opens.
+2. Install the CLI into a new empty temporary directory with package scripts disabled, before any bypass is granted: `npm install --prefix "$RP_DIR" --no-save --ignore-scripts release-please@17.12.0`.
+3. Add the Repository admin role as a bypass actor to the `Release tag creation` ruleset.
+4. Run the installed CLI directly, not through `npx`, so npm does not log the token: `node "$RP_DIR/node_modules/release-please/build/src/bin/release-please.js" github-release --token="$(gh auth token)" --repo-url=mikejhill/skillsinc --target-branch=main`. It tags the merged version PR's commit, creates its release, and labels the PR tagged.
+5. Remove the bypass and read the ruleset back, whether step 4 succeeded or not. Delete `$RP_DIR`.
+6. Publish: the tag created with your token starts the tag run; if it does not, `gh workflow run release.yml --ref vX.Y.Z`.
+7. Resume the writer: re-run the failed push run if its commit is still the tip of `main`; otherwise the next push to `main` runs it. Confirm the next version PR opens.
 
-The release branch is `release-please--branches--main--components--skillsinc`. The shared workflow acts only on the PR Release Please reported, after checking it is from that branch in this repository, targets `main`, and was opened by the App; it brings the PR up to date with `main` and arms auto-merge only for the head it validated. The `Release branch writer` ruleset keeps everyone else off that branch. A push run whose commit is no longer the tip of `main` fails before Release Please; run the workflow for the newest commit instead.
+The release branch is `release-please--branches--main--components--skillsinc`. Before Release Please runs, the shared workflow checks every open release PR and disables any armed auto-merge. Afterwards it acts only on the PR Release Please reported, after checking it is from that branch in this repository, targets `main`, and was opened by the App; it brings the PR up to date with `main` and arms auto-merge only for the head it validated. The `Release branch writer` ruleset keeps everyone else off that branch. A push run whose commit is no longer the tip of `main` fails before Release Please; run the workflow for the newest commit instead.
