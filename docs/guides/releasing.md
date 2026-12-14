@@ -38,7 +38,7 @@ and fails on moderate or higher npm advisories. An advisory with no safe upgrade
 accepted only in `.github/release-tools/audit-exceptions.json`, by GHSA ID and package,
 with a reason and an expiry date; after that date the check fails again, and any other
 moderate or higher advisory fails at once. The check also fails when npm's report does not
-cover every package in the lockfile. `scripts/npm_audit_gate.cjs` applies the list. CodeQL and the Python
+count every package in the lockfile, or when a lockfile entry has no version for npm to audit. `scripts/npm_audit_gate.cjs` applies the list. CodeQL and the Python
 dependency audit remain separate checks.
 
 ## One-time setup

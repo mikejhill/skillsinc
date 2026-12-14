@@ -47,6 +47,11 @@ function advisories(report, lockedPackages) {
     if (!Array.isArray(vulnerability.via) || vulnerability.via.length === 0) {
       throw new Error(`${name} lists no advisory or dependency path`);
     }
+    for (const effect of vulnerability.effects ?? []) {
+      if (typeof effect !== 'string' || !Object.hasOwn(vulnerabilities, effect)) {
+        throw new Error(`${name} affects ${JSON.stringify(effect)}, which the report does not list`);
+      }
+    }
     for (const via of vulnerability.via) {
       if (typeof via === 'string') {
         if (!Object.hasOwn(vulnerabilities, via)) throw new Error(`${name} refers to ${via}, which the report does not list`);
@@ -64,7 +69,8 @@ function advisories(report, lockedPackages) {
   }
   if (metadata.total !== names.length) throw new Error(`Report metadata total ${metadata.total} differs from ${names.length} entries`);
 
-  // A package's severity is the highest of the advisories it reaches, as npm computes it.
+  // A package is at least as severe as its own advisories, and no more severe than the
+  // highest advisory it reaches. npm may give a parent a lower severity than its child.
   const reach = (name, seen = new Set()) => {
     if (seen.has(name)) return -1;
     seen.add(name);
@@ -75,8 +81,10 @@ function advisories(report, lockedPackages) {
     return highest;
   };
   for (const name of names) {
-    if (reach(name) !== level(vulnerabilities[name].severity)) {
-      throw new Error(`${name} is ${vulnerabilities[name].severity}, which differs from the highest advisory it reaches`);
+    const own = Math.max(-1, ...vulnerabilities[name].via.filter(via => typeof via !== 'string').map(via => level(via.severity)));
+    const severity = level(vulnerabilities[name].severity);
+    if (severity < own || severity > reach(name)) {
+      throw new Error(`${name} is ${vulnerabilities[name].severity}, which its advisories do not explain`);
     }
   }
   return occurrences;
@@ -86,7 +94,7 @@ function evaluate(report, exceptions, today, lockedPackages, threshold = 'modera
   if (!Array.isArray(exceptions) || !realDate(today)) throw new Error('Invalid exceptions list or date');
   const accepted = new Map();
   for (const entry of exceptions) {
-    if (!plainObject(entry) || !GHSA_ID.test(entry.id ?? '') || typeof entry.package !== 'string'
+    if (!plainObject(entry) || typeof entry.id !== 'string' || !GHSA_ID.test(entry.id) || typeof entry.package !== 'string'
         || !entry.package || !realDate(entry.expires) || typeof entry.reason !== 'string' || !entry.reason.trim()) {
       throw new Error(`Invalid exception entry: ${JSON.stringify(entry)}`);
     }
@@ -109,10 +117,14 @@ function evaluate(report, exceptions, today, lockedPackages, threshold = 'modera
 // Workflow-command data must stay on one line, or a crafted title could add a command.
 const escape = text => String(text).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 
-// npm audit counts every installed package of the lockfile, not the root project.
+// npm audit counts every installed package of the lockfile, not the root project, but
+// sends only versioned packages to the advisory service: every entry must have one.
 function lockedPackageCount(lockfile) {
   if (!plainObject(lockfile?.packages)) throw new Error('The lockfile has no packages map');
-  return Object.keys(lockfile.packages).filter(path => path !== '').length;
+  const entries = Object.entries(lockfile.packages).filter(([path]) => path !== '');
+  const unversioned = entries.filter(([, entry]) => !plainObject(entry) || typeof entry.version !== 'string' || !entry.version);
+  if (unversioned.length) throw new Error(`The audit cannot check unversioned lockfile entries: ${unversioned.map(([path]) => path).join(', ')}`);
+  return entries.length;
 }
 
 function main([reportPath, exceptionsPath, lockfilePath]) {

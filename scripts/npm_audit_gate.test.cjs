@@ -43,8 +43,8 @@ const run = (value, exceptions = [exception], today = TODAY) => evaluate(value, 
 
 test('the checked-in policy accepts exactly the three css-what advisories until 2027-03-14', () => {
   const ids = ['GHSA-4x64-245j-54h4', 'GHSA-2xp8-p559-r942', 'GHSA-9j36-46c5-8qff'];
-  assert.deepEqual(policy.exceptions.map(e => `${e.id} ${e.package} ${e.expires}`).sort(),
-    ids.map(id => `${id} css-what 2027-03-14`).sort());
+  assert.deepEqual(policy.exceptions.map(({id, package: name, expires}) => ({id, package: name, expires})),
+    ids.map(id => ({id, package: 'css-what', expires: '2027-03-14'})));
   const current = run(report(ids.map(id => advisory(id))), policy.exceptions, '2027-03-14');
   assert.deepEqual([current.failures, current.expired, current.excepted.length], [[], [], 3]);
   assert.equal(run(report(ids.map(id => advisory(id))), policy.exceptions, '2027-03-15').expired.length, 3);
@@ -95,21 +95,31 @@ test('malformed or incomplete reports fail closed', () => {
     'advisory for another dependency': report([{...advisory(ID), dependency: 'css-select'}]),
     'package severity below its advisory': withMetadata({auditReportVersion: 2, vulnerabilities: {
       'css-what': {name: 'css-what', severity: 'low', via: [advisory(ID)]}}}),
+    'dangling effect': withMetadata({auditReportVersion: 2, vulnerabilities: {
+      'css-what': {name: 'css-what', severity: 'moderate', via: [advisory(ID)], effects: ['release-please']}}}),
   };
   for (const [name, value] of Object.entries(cases)) {
     assert.throws(() => run(value), Error, name);
   }
 });
 
+test('a parent may be less severe than the advisories it reaches', () => {
+  const value = withMetadata({auditReportVersion: 2, vulnerabilities: {
+    'css-what': {name: 'css-what', severity: 'moderate', via: [advisory(OTHER, 'low'), advisory(ID)], effects: ['css-select']},
+    'css-select': {name: 'css-select', severity: 'low', via: ['css-what'], effects: []}}});
+  assert.deepEqual(run(value).failures, []);
+});
+
 test('invalid exception entries are rejected', () => {
-  for (const entry of [{...exception, reason: ''}, {...exception, expires: '2027-13-14'},
+  for (const entry of [{...exception, id: [ID]}, {...exception, reason: ''}, {...exception, expires: '2027-13-14'},
     {...exception, expires: '2027-02-30'}, {...exception, package: undefined}]) {
     assert.throws(() => run(report([]), [entry]), /Invalid exception/);
   }
 });
 
-test('the locked package count excludes the root project', () => {
-  assert.equal(lockedPackageCount({packages: {'': {}, 'node_modules/a': {}, 'node_modules/b': {}}}), 2);
+test('the locked package count excludes the root project and rejects unversioned entries', () => {
+  assert.equal(lockedPackageCount({packages: {'': {}, 'node_modules/a': {version: '1.0.0'}, 'node_modules/b': {version: '2.0.0'}}}), 2);
+  assert.throws(() => lockedPackageCount({packages: {'': {}, 'node_modules/a': {resolved: 'x'}}}), /unversioned/);
 });
 
 test('workflow-command data stays on one line', () => {
@@ -123,7 +133,7 @@ test('the CLI exit status follows the verdict', () => {
     fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
     return file;
   };
-  const lock = write('lock.json', {packages: {'': {}, 'node_modules/css-what': {}, 'node_modules/css-select': {}}});
+  const lock = write('lock.json', {packages: {'': {}, 'node_modules/css-what': {version: '6.2.2'}, 'node_modules/css-select': {version: '5.2.2'}}});
   const cli = (reportValue, exceptions) => spawnSync(process.execPath,
     [path.join(__dirname, 'npm_audit_gate.cjs'), write('report.json', reportValue), write('policy.json', {exceptions}), lock]).status;
   const far = {...exception, expires: '2999-12-31'};
