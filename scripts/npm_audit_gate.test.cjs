@@ -27,14 +27,19 @@ function withMetadata(value, total = LOCKED) {
     dependencies: {prod: total, dev: 0, optional: 0, peer: 0, peerOptional: 0, total}}};
 }
 
+function entries(vulnerabilities) {
+  for (const v of Object.values(vulnerabilities)) v.effects ??= [];
+  return withMetadata({auditReportVersion: 2, vulnerabilities});
+}
+
 // Build a report the way npm does: css-what holds the advisories, and css-select
 // reaches them through a string reference, inheriting the highest severity.
 function report(advisories) {
   const top = advisories.reduce((max, a) => ORDER.indexOf(a.severity) > ORDER.indexOf(max) ? a.severity : max, 'low');
   const vulnerabilities = {};
   if (advisories.length) {
-    vulnerabilities['css-what'] = {name: 'css-what', severity: top, via: advisories};
-    vulnerabilities['css-select'] = {name: 'css-select', severity: top, via: ['css-what']};
+    vulnerabilities['css-what'] = {name: 'css-what', severity: top, via: advisories, effects: ['css-select']};
+    vulnerabilities['css-select'] = {name: 'css-select', severity: top, via: ['css-what'], effects: []};
   }
   return withMetadata({auditReportVersion: 2, vulnerabilities});
 }
@@ -87,21 +92,26 @@ test('malformed or incomplete reports fail closed', () => {
       vulnerabilities: {info: 0, low: 0, moderate: 0, high: 1, critical: 0, total: 1}}},
     'no dependency coverage': {...report([]), metadata: {vulnerabilities: report([]).metadata.vulnerabilities}},
     'covers fewer packages than locked': withMetadata({auditReportVersion: 2, vulnerabilities: {}}, 0),
-    'package without via': withMetadata({auditReportVersion: 2, vulnerabilities: {x: {name: 'x', severity: 'high', via: []}}}),
-    'dangling reference': withMetadata({auditReportVersion: 2, vulnerabilities: {x: {name: 'x', severity: 'high', via: ['gone']}}}),
-    'severity not explained': withMetadata({auditReportVersion: 2, vulnerabilities: {
-      x: {name: 'x', severity: 'high', via: ['y']}, y: {name: 'y', severity: 'low', via: [advisory(OTHER, 'low', 'y')]}}}),
+    'package without via': entries({x: {name: 'x', severity: 'high', via: []}}),
+    'dangling reference': entries({x: {name: 'x', severity: 'high', via: ['gone']}}),
+    'severity not explained': entries({
+      x: {name: 'x', severity: 'high', via: ['y']}, y: {name: 'y', severity: 'low', via: [advisory(OTHER, 'low', 'y')]}}),
     'missing severity': report([{...advisory(ID), severity: undefined}]),
     'severity that is not a string': report([{...advisory(ID), severity: ['low']}]),
     'advisory for another dependency': report([{...advisory(ID), dependency: 'css-select'}]),
-    'package severity below its advisory': withMetadata({auditReportVersion: 2, vulnerabilities: {
-      'css-what': {name: 'css-what', severity: 'low', via: [advisory(ID)]}}}),
-    'severity not supported at every hop': withMetadata({auditReportVersion: 2, vulnerabilities: {
+    'package severity below its advisory': entries({
+      'css-what': {name: 'css-what', severity: 'low', via: [advisory(ID)]}}),
+    'severity not supported at every hop': entries({
       'css-what': {name: 'css-what', severity: 'moderate', via: [advisory(ID)]},
       'css-select': {name: 'css-select', severity: 'low', via: ['css-what']},
-      'node-html-parser': {name: 'node-html-parser', severity: 'moderate', via: ['css-select']}}}),
-    'dangling effect': withMetadata({auditReportVersion: 2, vulnerabilities: {
-      'css-what': {name: 'css-what', severity: 'moderate', via: [advisory(ID)], effects: ['release-please']}}}),
+      'node-html-parser': {name: 'node-html-parser', severity: 'moderate', via: ['css-select']}}),
+    'packages that only cite each other': entries({
+      'css-what': {name: 'css-what', severity: 'moderate', via: ['css-select']},
+      'css-select': {name: 'css-select', severity: 'moderate', via: ['css-what']}}),
+    'negative dependency counter': (() => { const r = report([]); r.metadata.dependencies.prod = -1; return r; })(),
+    'effects that are not a list': (() => { const r = report([advisory(ID)]); r.vulnerabilities['css-what'].effects = null; return r; })(),
+    'dangling effect': entries({
+      'css-what': {name: 'css-what', severity: 'moderate', via: [advisory(ID)], effects: ['release-please']}}),
   };
   for (const [name, value] of Object.entries(cases)) {
     assert.throws(() => run(value), Error, name);
@@ -109,9 +119,9 @@ test('malformed or incomplete reports fail closed', () => {
 });
 
 test('a parent may be less severe than the advisories it reaches', () => {
-  const value = withMetadata({auditReportVersion: 2, vulnerabilities: {
+  const value = entries({
     'css-what': {name: 'css-what', severity: 'moderate', via: [advisory(OTHER, 'low'), advisory(ID)], effects: ['css-select']},
-    'css-select': {name: 'css-select', severity: 'low', via: ['css-what'], effects: []}}});
+    'css-select': {name: 'css-select', severity: 'low', via: ['css-what'], effects: []}});
   assert.deepEqual(run(value).failures, []);
 });
 
@@ -124,7 +134,7 @@ test('invalid exception entries are rejected', () => {
 
 test('the locked package count excludes the root project and rejects unversioned entries', () => {
   assert.equal(lockedPackageCount({packages: {'': {}, 'node_modules/a': {version: '1.0.0'}, 'node_modules/b': {version: '2.0.0'}}}), 2);
-  for (const version of [undefined, 'unknown', ' ', '1.2']) {
+  for (const version of [undefined, 'unknown', ' ', '1.2', '6.2.2-beta..1', '01.2.3']) {
     assert.throws(() => lockedPackageCount({packages: {'': {}, 'node_modules/a': {version}}}), /unversioned/, String(version));
   }
 });

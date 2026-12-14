@@ -9,6 +9,8 @@ const fs = require('node:fs');
 const LEVELS = {info: 0, low: 1, moderate: 2, high: 3, critical: 4};
 const GHSA_ID = /^GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}$/;
 const ADVISORY_URL = /^https:\/\/github\.com\/advisories\/(GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$/;
+// The SemVer 2.0.0 grammar (semver.org), which npm's parser follows in strict mode.
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 const plainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const level = severity => {
   if (typeof severity !== 'string' || !Object.hasOwn(LEVELS, severity)) throw new Error(`Unknown severity: ${JSON.stringify(severity)}`);
@@ -31,7 +33,11 @@ function advisories(report, lockedPackages) {
       || !plainObject(report.metadata?.dependencies)) {
     throw new Error(`npm audit did not produce a version 2 report: ${JSON.stringify(report?.error ?? report)?.slice(0, 500)}`);
   }
-  const covered = report.metadata.dependencies.total;
+  const counters = report.metadata.dependencies;
+  for (const key of ['prod', 'dev', 'optional', 'peer', 'peerOptional', 'total']) {
+    if (!Number.isSafeInteger(counters[key]) || counters[key] < 0) throw new Error(`Report dependency counter ${key} is invalid`);
+  }
+  const covered = counters.total;
   if (!Number.isSafeInteger(covered) || covered < 1 || covered !== lockedPackages) {
     throw new Error(`npm audit covered ${covered} packages, but the lockfile holds ${lockedPackages}`);
   }
@@ -47,7 +53,8 @@ function advisories(report, lockedPackages) {
     if (!Array.isArray(vulnerability.via) || vulnerability.via.length === 0) {
       throw new Error(`${name} lists no advisory or dependency path`);
     }
-    for (const effect of vulnerability.effects ?? []) {
+    if (!Array.isArray(vulnerability.effects)) throw new Error(`${name} has no effects list`);
+    for (const effect of vulnerability.effects) {
       if (typeof effect !== 'string' || !Object.hasOwn(vulnerabilities, effect)) {
         throw new Error(`${name} affects ${JSON.stringify(effect)}, which the report does not list`);
       }
@@ -71,12 +78,20 @@ function advisories(report, lockedPackages) {
 
   // A package is at least as severe as its own advisories, and no more severe than its
   // most severe direct cause, checked at every hop. npm may rate a parent below its child.
+  // Each package must also reach a concrete advisory as severe as itself, so packages
+  // that only cite each other cannot hide a vulnerability.
   const cause = name => Math.max(-1, ...vulnerabilities[name].via.map(via =>
     level(typeof via === 'string' ? vulnerabilities[via].severity : via.severity)));
+  const reach = (name, seen = new Set()) => {
+    if (seen.has(name)) return -1;
+    seen.add(name);
+    return Math.max(-1, ...vulnerabilities[name].via.map(via =>
+      typeof via === 'string' ? reach(via, seen) : level(via.severity)));
+  };
   for (const name of names) {
     const own = Math.max(-1, ...vulnerabilities[name].via.filter(via => typeof via !== 'string').map(via => level(via.severity)));
     const severity = level(vulnerabilities[name].severity);
-    if (severity < own || severity > cause(name)) {
+    if (severity < own || severity > cause(name) || severity > reach(name)) {
       throw new Error(`${name} is ${vulnerabilities[name].severity}, which its advisories do not explain`);
     }
   }
@@ -116,7 +131,7 @@ function lockedPackageCount(lockfile) {
   if (!plainObject(lockfile?.packages)) throw new Error('The lockfile has no packages map');
   const entries = Object.entries(lockfile.packages).filter(([path]) => path !== '');
   const unversioned = entries.filter(([, entry]) => !plainObject(entry) || typeof entry.version !== 'string'
-    || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(entry.version));
+    || !SEMVER.test(entry.version));
   if (unversioned.length) throw new Error(`The audit cannot check unversioned lockfile entries: ${unversioned.map(([path]) => path).join(', ')}`);
   return entries.length;
 }
