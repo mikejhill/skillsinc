@@ -286,6 +286,8 @@ jobs:
           python-version: "3.12"
       - name: Mutation alert boundary tests (no network or credentials)
         run: node --test scripts/mutation_alerts.test.cjs
+      - name: Release-tool audit gate tests
+        run: node --test scripts/npm_audit_gate.test.cjs
       - name: actionlint
         run: uvx --from actionlint-py@1.7.12.25 actionlint -color
       - name: zizmor
