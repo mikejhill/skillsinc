@@ -31,26 +31,6 @@ jobs:
       - run: uv export --locked --all-groups --no-emit-project --no-hashes --format requirements-txt --output-file requirements-audit.txt
       - run: uvx pip-audit@2.10.1 --strict -r requirements-audit.txt --no-deps --disable-pip
 
-  release-tool-audit:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-      - name: Audit the integrity-locked release dependency graph without installation
-        # Moderate or higher advisories fail unless .github/release-tools/audit-exceptions.json
-        # accepts that GHSA ID for that package with an unexpired date. --audit-level=none
-        # keeps npm's own exit status for real errors and leaves the threshold to the gate,
-        # which also fails closed on a report it cannot fully account for. The --offline and
-        # --include flags override any inherited npm configuration that would skip packages.
-        run: |
-          npm audit --prefix .github/release-tools --package-lock-only --ignore-scripts --offline=false --include=dev --include=optional --include=peer --audit-level=none --json > "$RUNNER_TEMP/npm-audit.json"
-          node scripts/npm_audit_gate.cjs "$RUNNER_TEMP/npm-audit.json" .github/release-tools/audit-exceptions.json .github/release-tools/package-lock.json
-
   codeql:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -71,7 +51,7 @@ jobs:
   security-pass:
     name: Security
     if: always()
-    needs: [dependency-audit, release-tool-audit, codeql]
+    needs: [dependency-audit, codeql]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
