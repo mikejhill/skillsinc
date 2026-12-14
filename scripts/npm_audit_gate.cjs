@@ -52,7 +52,7 @@ function advisories(report, lockedPackages) {
         if (!Object.hasOwn(vulnerabilities, via)) throw new Error(`${name} refers to ${via}, which the report does not list`);
         continue;
       }
-      if (!plainObject(via) || via.name !== name) throw new Error(`${name} has a malformed advisory: ${JSON.stringify(via)}`);
+      if (!plainObject(via) || via.name !== name || via.dependency !== name) throw new Error(`${name} has a malformed advisory: ${JSON.stringify(via)}`);
       level(via.severity);
       const id = ADVISORY_URL.exec(typeof via.url === 'string' ? via.url : '')?.[1] ?? null;
       occurrences.push({id, url: String(via.url ?? ''), package: name, severity: via.severity, title: String(via.title ?? '')});
@@ -64,7 +64,7 @@ function advisories(report, lockedPackages) {
   }
   if (metadata.total !== names.length) throw new Error(`Report metadata total ${metadata.total} differs from ${names.length} entries`);
 
-  // A package's severity must be explained by an advisory it reaches.
+  // A package's severity is the highest of the advisories it reaches, as npm computes it.
   const reach = (name, seen = new Set()) => {
     if (seen.has(name)) return -1;
     seen.add(name);
@@ -75,8 +75,8 @@ function advisories(report, lockedPackages) {
     return highest;
   };
   for (const name of names) {
-    if (reach(name) < level(vulnerabilities[name].severity)) {
-      throw new Error(`${name} is ${vulnerabilities[name].severity}, but no advisory it reaches is that severe`);
+    if (reach(name) !== level(vulnerabilities[name].severity)) {
+      throw new Error(`${name} is ${vulnerabilities[name].severity}, which differs from the highest advisory it reaches`);
     }
   }
   return occurrences;

@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const {spawnSync} = require('node:child_process');
+const os = require('node:os');
 const {evaluate, escape, lockedPackageCount} = require('./npm_audit_gate.cjs');
 
 const ID = 'GHSA-4x64-245j-54h4';
@@ -90,6 +92,9 @@ test('malformed or incomplete reports fail closed', () => {
       x: {name: 'x', severity: 'high', via: ['y']}, y: {name: 'y', severity: 'low', via: [advisory(OTHER, 'low', 'y')]}}}),
     'missing severity': report([{...advisory(ID), severity: undefined}]),
     'severity that is not a string': report([{...advisory(ID), severity: ['low']}]),
+    'advisory for another dependency': report([{...advisory(ID), dependency: 'css-select'}]),
+    'package severity below its advisory': withMetadata({auditReportVersion: 2, vulnerabilities: {
+      'css-what': {name: 'css-what', severity: 'low', via: [advisory(ID)]}}}),
   };
   for (const [name, value] of Object.entries(cases)) {
     assert.throws(() => run(value), Error, name);
@@ -109,4 +114,22 @@ test('the locked package count excludes the root project', () => {
 
 test('workflow-command data stays on one line', () => {
   assert.equal(escape('a\n::error::b%\r'), 'a%0A::error::b%25%0D');
+});
+
+test('the CLI exit status follows the verdict', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-audit-gate-'));
+  const write = (name, value) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+    return file;
+  };
+  const lock = write('lock.json', {packages: {'': {}, 'node_modules/css-what': {}, 'node_modules/css-select': {}}});
+  const cli = (reportValue, exceptions) => spawnSync(process.execPath,
+    [path.join(__dirname, 'npm_audit_gate.cjs'), write('report.json', reportValue), write('policy.json', {exceptions}), lock]).status;
+  const far = {...exception, expires: '2999-12-31'};
+  assert.equal(cli(report([advisory(ID)]), [far]), 0, 'accepted advisory');
+  assert.equal(cli(report([advisory(ID), advisory(OTHER)]), [far]), 1, 'unlisted advisory');
+  assert.equal(cli(report([advisory(ID)]), [{...exception, expires: '2000-01-01'}]), 1, 'expired exception');
+  assert.equal(cli('not json', [far]), 1, 'malformed report');
+  assert.equal(cli({error: {code: 'ENOAUDIT'}}, [far]), 1, 'npm error');
 });
