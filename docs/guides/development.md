@@ -34,7 +34,7 @@ uv run poe check
 
 The `CI` and `Security` aggregate jobs are required status checks on `main`. Every action is pinned to a commit SHA; zizmor fails the build on an unpinned action, a persisted checkout credential, or template injection. Dependabot bumps the pins weekly.
 
-The repository's Actions policy allows only GitHub-owned actions plus `astral-sh/setup-uv`, `pypa/gh-action-pypi-publish`, and `github/codeql-action`; any other action makes the workflow fail at startup. Put extra CI logic in `scripts/` (PEP 723 scripts run with `uv run`): `junit_summary.py` writes the test report to the job summary and `mutation_report.py` the mutation score. release-please runs as a pinned npm CLI in the Release workflow for the same reason.
+The repository's Actions policy allows only GitHub-owned actions plus `astral-sh/setup-uv`, `pypa/gh-action-pypi-publish`, `github/codeql-action`, `googleapis/release-please-action`, and the owner's shared `mikejhill/workflows` reusable workflows; any other action makes the workflow fail at startup. Put extra CI logic in `scripts/` (PEP 723 scripts run with `uv run`): `junit_summary.py` writes the test report to the job summary and `mutation_report.py` the mutation score. Release Please runs through the shared reusable workflow ([decision 0034](../decisions/0034-shared-release-please-workflow.md)).
 
 ## Code standards
 

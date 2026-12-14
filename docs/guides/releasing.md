@@ -30,23 +30,14 @@ While the version is below 1.0, breaking changes bump the minor version.
 
 `feat`, `fix`, `perf`, `revert`, and `docs` commits appear in the changelog; the other types are hidden. To force a specific version, merge a commit whose body has a `Release-As: 1.0.0` footer.
 
-release-please runs as its exact-version npm CLI with every transitive package integrity-locked in `.github/release-tools/package-lock.json`. Installation disables package scripts. No personal access token is used.
-
-Dependabot proposes weekly updates for that lock. The required **Security** check
-audits its dependency graph without installing packages or running lifecycle scripts,
-and fails on moderate or higher npm advisories. An advisory with no safe upgrade can be
-accepted only in `.github/release-tools/audit-exceptions.json`, by GHSA ID and package,
-with a reason and an expiry date; after that date the check fails again, and any other
-moderate or higher advisory fails at once. The check also fails when npm's report does not
-count every package in the lockfile, or when a lockfile entry has no version for npm to audit. `scripts/npm_audit_gate.cjs` applies the list. CodeQL and the Python
-dependency audit remain separate checks.
+Release Please runs through the owner's shared reusable workflow (`mikejhill/workflows`, `release-please.yml`), pinned by commit SHA in `release.yml`. It runs `googleapis/release-please-action` as the release App, keeps the release PR up to date with `main`, and arms auto-merge on the head it validated. No personal access token is used, and no release tooling is installed in this repository ([decision 0034](../decisions/0034-shared-release-please-workflow.md)).
 
 ## One-time setup
 
 These need the repository owner; the workflows cannot do them.
 
 1. **PyPI trusted publisher.** On [pypi.org](https://pypi.org/manage/account/publishing/), add a *pending publisher*: PyPI project name `skillsinc`, owner `mikejhill`, repository `skillsinc`, workflow `release.yml`, environment `pypi`. The `pypi` environment allows deployments only from `v*` tags, which is safe because of the tag rulesets below.
-2. **Release App.** Add this repository to the owner's release App installation. Confirm the `main` environment allows only the `main` branch, store the App's private key as environment secret `RELEASE_APP_PRIVATE_KEY` in it, and only then set repository variable `RELEASE_APP_CLIENT_ID`. The App is required: the workflow declares `RELEASE_IDENTITY: app`, so a missing variable or key fails the token step and Release Please does not run. There is no `GITHUB_TOKEN` fallback. The repository's Actions policy for `release.yml` (`Owner only privileged Actions`) must allow the owner and the release App, or GitHub refuses the App's runs at startup ("Actor is not allowed to trigger Actions workflows").
+2. **Release App.** Add this repository to the owner's release App installation. Confirm the `main` environment allows only the `main` branch, store the App's private key as environment secret `RELEASE_APP_PRIVATE_KEY` in it, and only then set repository variable `RELEASE_APP_CLIENT_ID`. The App is required: the shared workflow's default identity is `app`, so a missing variable or key fails the token step and Release Please does not run. There is no `GITHUB_TOKEN` fallback. The repository's Actions policy for `release.yml` (`Owner only privileged Actions`) must allow the owner and the release App, or GitHub refuses the App's runs at startup ("Actor is not allowed to trigger Actions workflows"). The allowed-actions list must also admit `googleapis/release-please-action@*` and `mikejhill/workflows/.github/workflows/release-please.yml@*`, or the Release run fails at startup.
 3. **Tag rulesets.** `Release tag creation` lets only the release App create `v*` tags, and `Immutable version tags` blocks updating or deleting them. Before setting `RELEASE_AUTO_MERGE`, also add `Release branch writer`: *Restrict updates* on `release-please--branches--main--components--skillsinc` with only the release App as bypass, so nobody else can change a release PR after auto-merge is armed.
 4. **Optional: release approval.** Add a required reviewer to the `pypi` environment (created by the first run) so publishing waits for an approval.
 
@@ -79,9 +70,9 @@ Only the owner can do this, on their own machine, from an up-to-date `main` chec
 
 1. Confirm the owner's token can change workflows: `gh auth status` must list the `workflow` scope (add it with `gh auth refresh -s workflow`). Tagging a commit whose workflow files differ from `main` needs it, and the ruleset bypass does not grant it.
 2. Add the Repository admin role as a bypass actor to the `Release tag creation` ruleset.
-3. Run `npm ci --prefix .github/release-tools --ignore-scripts`, then `node .github/release-tools/node_modules/release-please/build/src/bin/release-please.js github-release --token="$(gh auth token)" --repo-url=mikejhill/skillsinc --target-branch=main`. It tags the merged version PR's commit, creates its release, and labels the PR tagged.
+3. Run `npx --yes release-please@17.12.0 github-release --token="$(gh auth token)" --repo-url=mikejhill/skillsinc --target-branch=main`. It tags the merged version PR's commit, creates its release, and labels the PR tagged.
 4. Remove the bypass and read the ruleset back, whether step 3 succeeded or not.
 5. Publish: the tag created with your token starts the tag run; if it does not, `gh workflow run release.yml --ref vX.Y.Z`.
 6. Resume the writer: re-run the failed push run if its commit is still the tip of `main`; otherwise the next push to `main` runs it. Confirm the next version PR opens.
 
-The release branch is `release-please--branches--main--components--skillsinc`; the auto-merge step arms only the single open PR from that branch opened by the App, holding exactly one verified commit the App wrote, and only for that head commit. A push run whose commit is no longer the tip of `main` fails before Release Please; run the workflow for the newest commit instead.
+The release branch is `release-please--branches--main--components--skillsinc`. The shared workflow acts only on the PR Release Please reported, after checking it is from that branch in this repository, targets `main`, and was opened by the App; it brings the PR up to date with `main` and arms auto-merge only for the head it validated. The `Release branch writer` ruleset keeps everyone else off that branch. A push run whose commit is no longer the tip of `main` fails before Release Please; run the workflow for the newest commit instead.

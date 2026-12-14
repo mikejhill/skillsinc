@@ -2,7 +2,7 @@
 
 This record supersedes [decision 0016](0016-trusted-release-boundary.md), [decision 0031](0031-release-tag-handoff.md), and [decision 0032](0032-release-app-writer.md). It is for anyone changing how the Release workflow decides what to build and who may start it.
 
-- **Status:** Accepted
+- **Status:** Accepted; partly superseded by [decision 0034](0034-shared-release-please-workflow.md) (how Release Please runs)
 - **Date:** 2026-12-09
 
 ## Context
