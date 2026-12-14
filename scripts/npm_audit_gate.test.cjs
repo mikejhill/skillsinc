@@ -71,6 +71,7 @@ test('advisories below the threshold pass, whatever their URL', () => {
 
 test('a high occurrence still fails when a low one shares its ID', () => {
   assert.deepEqual(run(report([advisory(OTHER, 'high'), advisory(OTHER, 'low')]), []).failures.map(a => a.severity), ['high']);
+  assert.deepEqual(run(report([advisory(OTHER, 'low'), advisory(OTHER, 'high')]), []).failures.map(a => a.severity), ['high']);
 });
 
 test('an exception that matches nothing is reported as unused', () => {
@@ -95,6 +96,10 @@ test('malformed or incomplete reports fail closed', () => {
     'advisory for another dependency': report([{...advisory(ID), dependency: 'css-select'}]),
     'package severity below its advisory': withMetadata({auditReportVersion: 2, vulnerabilities: {
       'css-what': {name: 'css-what', severity: 'low', via: [advisory(ID)]}}}),
+    'severity not supported at every hop': withMetadata({auditReportVersion: 2, vulnerabilities: {
+      'css-what': {name: 'css-what', severity: 'moderate', via: [advisory(ID)]},
+      'css-select': {name: 'css-select', severity: 'low', via: ['css-what']},
+      'node-html-parser': {name: 'node-html-parser', severity: 'moderate', via: ['css-select']}}}),
     'dangling effect': withMetadata({auditReportVersion: 2, vulnerabilities: {
       'css-what': {name: 'css-what', severity: 'moderate', via: [advisory(ID)], effects: ['release-please']}}}),
   };
@@ -119,7 +124,9 @@ test('invalid exception entries are rejected', () => {
 
 test('the locked package count excludes the root project and rejects unversioned entries', () => {
   assert.equal(lockedPackageCount({packages: {'': {}, 'node_modules/a': {version: '1.0.0'}, 'node_modules/b': {version: '2.0.0'}}}), 2);
-  assert.throws(() => lockedPackageCount({packages: {'': {}, 'node_modules/a': {resolved: 'x'}}}), /unversioned/);
+  for (const version of [undefined, 'unknown', ' ', '1.2']) {
+    assert.throws(() => lockedPackageCount({packages: {'': {}, 'node_modules/a': {version}}}), /unversioned/, String(version));
+  }
 });
 
 test('workflow-command data stays on one line', () => {

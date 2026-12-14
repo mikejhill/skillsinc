@@ -69,21 +69,14 @@ function advisories(report, lockedPackages) {
   }
   if (metadata.total !== names.length) throw new Error(`Report metadata total ${metadata.total} differs from ${names.length} entries`);
 
-  // A package is at least as severe as its own advisories, and no more severe than the
-  // highest advisory it reaches. npm may give a parent a lower severity than its child.
-  const reach = (name, seen = new Set()) => {
-    if (seen.has(name)) return -1;
-    seen.add(name);
-    let highest = -1;
-    for (const via of vulnerabilities[name].via) {
-      highest = Math.max(highest, typeof via === 'string' ? reach(via, seen) : level(via.severity));
-    }
-    return highest;
-  };
+  // A package is at least as severe as its own advisories, and no more severe than its
+  // most severe direct cause, checked at every hop. npm may rate a parent below its child.
+  const cause = name => Math.max(-1, ...vulnerabilities[name].via.map(via =>
+    level(typeof via === 'string' ? vulnerabilities[via].severity : via.severity)));
   for (const name of names) {
     const own = Math.max(-1, ...vulnerabilities[name].via.filter(via => typeof via !== 'string').map(via => level(via.severity)));
     const severity = level(vulnerabilities[name].severity);
-    if (severity < own || severity > reach(name)) {
+    if (severity < own || severity > cause(name)) {
       throw new Error(`${name} is ${vulnerabilities[name].severity}, which its advisories do not explain`);
     }
   }
@@ -122,7 +115,8 @@ const escape = text => String(text).replace(/%/g, '%25').replace(/\r/g, '%0D').r
 function lockedPackageCount(lockfile) {
   if (!plainObject(lockfile?.packages)) throw new Error('The lockfile has no packages map');
   const entries = Object.entries(lockfile.packages).filter(([path]) => path !== '');
-  const unversioned = entries.filter(([, entry]) => !plainObject(entry) || typeof entry.version !== 'string' || !entry.version);
+  const unversioned = entries.filter(([, entry]) => !plainObject(entry) || typeof entry.version !== 'string'
+    || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(entry.version));
   if (unversioned.length) throw new Error(`The audit cannot check unversioned lockfile entries: ${unversioned.map(([path]) => path).join(', ')}`);
   return entries.length;
 }
