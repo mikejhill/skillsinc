@@ -1,64 +1,127 @@
 'use strict';
 
-// Gate the release-tool `npm audit --json` report: every moderate or higher advisory
-// fails the check unless .github/release-tools/audit-exceptions.json lists its GHSA ID
-// with an expiry date that has not passed. Expired or unlisted advisories fail.
+// Gate the release-tool `npm audit --json` report. Every moderate or higher advisory
+// fails unless .github/release-tools/audit-exceptions.json accepts that exact GHSA ID
+// for that exact package with an expiry date that has not passed. The report is
+// validated strictly: anything the gate cannot fully account for fails closed.
 const fs = require('node:fs');
 
 const LEVELS = {info: 0, low: 1, moderate: 2, high: 3, critical: 4};
-const GHSA = /GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}/;
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const GHSA_ID = /^GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}$/;
+const ADVISORY_URL = /^https:\/\/github\.com\/advisories\/(GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$/;
+const plainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const level = severity => {
+  if (!Object.hasOwn(LEVELS, severity)) throw new Error(`Unknown severity: ${JSON.stringify(severity)}`);
+  return LEVELS[severity];
+};
 
+function realDate(text) {
+  if (typeof text !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const date = new Date(`${text}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text;
+}
+
+// Return one record per advisory occurrence, after checking that every vulnerable
+// package in the report resolves to concrete advisories that explain its severity.
 function advisories(report) {
-  if (!report || typeof report !== 'object' || report.error || !report.vulnerabilities) {
-    throw new Error(`npm audit did not produce a report: ${JSON.stringify(report?.error ?? report)}`);
+  if (!plainObject(report) || report.auditReportVersion !== 2 || !plainObject(report.vulnerabilities)
+      || !plainObject(report.metadata?.vulnerabilities)) {
+    throw new Error(`npm audit did not produce a version 2 report: ${JSON.stringify(report?.error ?? report)?.slice(0, 500)}`);
   }
-  const found = new Map();
-  for (const [name, vulnerability] of Object.entries(report.vulnerabilities)) {
-    for (const via of vulnerability.via ?? []) {
-      if (typeof via !== 'object') continue; // Propagated through another package.
-      const id = GHSA.exec(via.url ?? '')?.[0] ?? `npm-${via.source}`;
-      found.set(id, {id, package: via.name ?? name, severity: via.severity, title: via.title});
+  const vulnerabilities = report.vulnerabilities;
+  const names = Object.keys(vulnerabilities);
+  const counts = {info: 0, low: 0, moderate: 0, high: 0, critical: 0};
+  const occurrences = [];
+  for (const name of names) {
+    const vulnerability = vulnerabilities[name];
+    if (!plainObject(vulnerability) || vulnerability.name !== name) throw new Error(`Malformed entry for ${name}`);
+    level(vulnerability.severity);
+    counts[vulnerability.severity] += 1;
+    if (!Array.isArray(vulnerability.via) || vulnerability.via.length === 0) {
+      throw new Error(`${name} lists no advisory or dependency path`);
+    }
+    for (const via of vulnerability.via) {
+      if (typeof via === 'string') {
+        if (!Object.hasOwn(vulnerabilities, via)) throw new Error(`${name} refers to ${via}, which the report does not list`);
+        continue;
+      }
+      const id = ADVISORY_URL.exec(plainObject(via) && typeof via.url === 'string' ? via.url : '')?.[1];
+      if (!id || via.name !== name) throw new Error(`${name} has an advisory without a GitHub advisory URL: ${JSON.stringify(via)}`);
+      level(via.severity);
+      occurrences.push({id, package: name, severity: via.severity, title: String(via.title ?? '')});
     }
   }
-  return [...found.values()];
+  const metadata = report.metadata.vulnerabilities;
+  for (const [severity, count] of Object.entries(counts)) {
+    if (metadata[severity] !== count) throw new Error(`Report metadata counts ${metadata[severity]} ${severity}, entries count ${count}`);
+  }
+  if (metadata.total !== names.length) throw new Error(`Report metadata total ${metadata.total} differs from ${names.length} entries`);
+
+  // A package's severity must be explained by an advisory it reaches.
+  const reach = (name, seen = new Set()) => {
+    if (seen.has(name)) return -1;
+    seen.add(name);
+    let highest = -1;
+    for (const via of vulnerabilities[name].via) {
+      highest = Math.max(highest, typeof via === 'string' ? reach(via, seen) : level(via.severity));
+    }
+    return highest;
+  };
+  for (const name of names) {
+    if (reach(name) < level(vulnerabilities[name].severity)) {
+      throw new Error(`${name} is ${vulnerabilities[name].severity}, but no advisory it reaches is that severe`);
+    }
+  }
+  return occurrences;
 }
 
 function evaluate(report, exceptions, today, threshold = 'moderate') {
-  const byId = new Map();
+  if (!Array.isArray(exceptions) || !realDate(today)) throw new Error('Invalid exceptions list or date');
+  const accepted = new Map();
   for (const entry of exceptions) {
-    if (!GHSA.test(entry.id ?? '') || !DATE.test(entry.expires ?? '') || !entry.reason) {
+    if (!plainObject(entry) || !GHSA_ID.test(entry.id ?? '') || typeof entry.package !== 'string'
+        || !entry.package || !realDate(entry.expires) || typeof entry.reason !== 'string' || !entry.reason.trim()) {
       throw new Error(`Invalid exception entry: ${JSON.stringify(entry)}`);
     }
-    byId.set(entry.id, entry);
+    accepted.set(`${entry.id} ${entry.package}`, entry);
   }
   const result = {failures: [], excepted: [], expired: [], unused: []};
-  const seen = new Set();
+  const used = new Set();
   for (const advisory of advisories(report)) {
-    if ((LEVELS[advisory.severity] ?? LEVELS.critical) < LEVELS[threshold]) continue;
-    const entry = byId.get(advisory.id);
-    seen.add(advisory.id);
-    if (!entry) result.failures.push(advisory);
-    else if (entry.expires < today) result.expired.push({...advisory, expires: entry.expires});
-    else result.excepted.push({...advisory, expires: entry.expires});
+    if (level(advisory.severity) < level(threshold)) continue;
+    const key = `${advisory.id} ${advisory.package}`;
+    const entry = accepted.get(key);
+    if (!entry) { result.failures.push(advisory); continue; }
+    used.add(key);
+    (entry.expires < today ? result.expired : result.excepted).push({...advisory, expires: entry.expires});
   }
-  result.unused = [...byId.keys()].filter(id => !seen.has(id));
+  result.unused = [...accepted.keys()].filter(key => !used.has(key));
   return result;
 }
+
+// Workflow-command data must stay on one line, or a crafted title could add a command.
+const escape = text => String(text).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 
 function main([reportPath, exceptionsPath]) {
   const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
   const {exceptions} = JSON.parse(fs.readFileSync(exceptionsPath, 'utf8'));
   const today = new Date().toISOString().slice(0, 10);
   const result = evaluate(report, exceptions, today);
-  const line = a => `${a.id} ${a.package} (${a.severity}): ${a.title}`;
+  const line = a => escape(`${a.id} ${a.package} (${a.severity}): ${a.title}`);
   for (const a of result.excepted) console.log(`Accepted until ${a.expires}: ${line(a)}`);
-  for (const id of result.unused) console.log(`::warning::Exception ${id} no longer matches any advisory; remove it.`);
+  for (const key of result.unused) console.log(`::warning::Exception ${escape(key)} no longer matches any advisory; remove it.`);
   for (const a of result.expired) console.log(`::error::Exception expired on ${a.expires}: ${line(a)}`);
   for (const a of result.failures) console.log(`::error::${line(a)}`);
   return result.failures.length + result.expired.length === 0 ? 0 : 1;
 }
 
-module.exports = {advisories, evaluate};
+module.exports = {advisories, evaluate, escape};
 
-if (require.main === module) process.exitCode = main(process.argv.slice(2));
+if (require.main === module) {
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (error) {
+    console.log(`::error::${escape(error.message)}`);
+    process.exitCode = 1;
+  }
+}

@@ -35,9 +35,9 @@ release-please runs as its exact-version npm CLI with every transitive package i
 Dependabot proposes weekly updates for that lock. The required **Security** check
 audits its dependency graph without installing packages or running lifecycle scripts,
 and fails on moderate or higher npm advisories. An advisory with no safe upgrade can be
-accepted only in `.github/release-tools/audit-exceptions.json`, by GHSA ID, with a reason
-and an expiry date; after that date the check fails again, and any advisory not listed
-fails at once. `scripts/npm_audit_gate.cjs` applies the list. CodeQL and the Python
+accepted only in `.github/release-tools/audit-exceptions.json`, by GHSA ID and package,
+with a reason and an expiry date; after that date the check fails again, and any other
+moderate or higher advisory fails at once. `scripts/npm_audit_gate.cjs` applies the list. CodeQL and the Python
 dependency audit remain separate checks.
 
 ## One-time setup

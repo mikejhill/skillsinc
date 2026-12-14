@@ -43,10 +43,11 @@ jobs:
           node-version: "24"
       - name: Audit the integrity-locked release dependency graph without installation
         # Moderate or higher advisories fail unless .github/release-tools/audit-exceptions.json
-        # accepts that GHSA ID with an unexpired date. npm audit exits 1 when it finds any
-        # advisory, so the gate decides; it fails closed on a missing or malformed report.
+        # accepts that GHSA ID for that package with an unexpired date. --audit-level=none
+        # keeps npm's own exit status for real errors and leaves the threshold to the gate,
+        # which also fails closed on a report it cannot fully account for.
         run: |
-          npm audit --prefix .github/release-tools --package-lock-only --ignore-scripts --json > "$RUNNER_TEMP/npm-audit.json" || true
+          npm audit --prefix .github/release-tools --package-lock-only --ignore-scripts --audit-level=none --json > "$RUNNER_TEMP/npm-audit.json"
           node scripts/npm_audit_gate.cjs "$RUNNER_TEMP/npm-audit.json" .github/release-tools/audit-exceptions.json
 
   codeql:

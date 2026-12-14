@@ -1,5 +1,5 @@
 {
-  "$comment": "Moderate or higher npm advisories in .github/release-tools that the Security check accepts until each entry's expiry date (scripts/npm_audit_gate.cjs). Every other advisory fails.",
+  "$comment": "Moderate or higher npm advisories in .github/release-tools that the Security check accepts, per GHSA ID and package, until each entry's expiry date (scripts/npm_audit_gate.cjs). Every other moderate or higher advisory fails.",
   "exceptions": [
     {
       "id": "GHSA-4x64-245j-54h4",
