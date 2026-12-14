@@ -42,7 +42,14 @@ jobs:
         with:
           node-version: "24"
       - name: Audit the integrity-locked release dependency graph without installation
-        run: npm audit --prefix .github/release-tools --package-lock-only --ignore-scripts --audit-level=moderate
+        # Moderate or higher advisories fail unless .github/release-tools/audit-exceptions.json
+        # accepts that GHSA ID for that package with an unexpired date. --audit-level=none
+        # keeps npm's own exit status for real errors and leaves the threshold to the gate,
+        # which also fails closed on a report it cannot fully account for. The --offline and
+        # --include flags override any inherited npm configuration that would skip packages.
+        run: |
+          npm audit --prefix .github/release-tools --package-lock-only --ignore-scripts --offline=false --include=dev --include=optional --include=peer --audit-level=none --json > "$RUNNER_TEMP/npm-audit.json"
+          node scripts/npm_audit_gate.cjs "$RUNNER_TEMP/npm-audit.json" .github/release-tools/audit-exceptions.json .github/release-tools/package-lock.json
 
   codeql:
     runs-on: ubuntu-latest
