@@ -13,7 +13,7 @@ The owner's repositories each carried their own copy of the Release Please job: 
 
 - **Release Please runs through the owner's shared reusable workflow.** The `release-please` job in `release.yml` calls `mikejhill/workflows/.github/workflows/release-please.yml`, pinned by commit SHA. The shared workflow requires the push to be the tip of `main`, checks the Release Please config, mints the release App token from the `main` environment, judges every open release PR before writing, runs `googleapis/release-please-action`, brings the reported release PR up to date, and arms auto-merge only for the head it validated.
 - **The key is passed by name.** The caller passes `RELEASE_APP_PRIVATE_KEY` explicitly, never `secrets: inherit`, and grants `GITHUB_TOKEN` only `contents: read` and `pull-requests: read`.
-- **`tag-run: false`.** Releases here are published, not drafts; the App's tag push starts the tag run as decision 0033 describes.
+- **`tag-run: false`.** Releases here are published, not drafts; the App's tag push starts the tag run as decision 0033 describes. Superseded by [decision 0036](0036-draft-releases.md): releases are drafts until the tag run publishes them.
 - **The release-tool lock is removed.** `.github/release-tools`, its Dependabot entry, the `release-tool-audit` job, `scripts/npm_audit_gate.cjs`, and its tests go. The action's own dependencies are bundled and versioned upstream; Dependabot updates the shared workflow's pin.
 - **The Actions policy allows all actions and requires full-length commit SHA pins.** This replaces the repository's allowlist, matching the owner's other repositories.
 
