@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -367,6 +368,9 @@ class Planner:
             manifest = self._store.load(destination.name, destination.path)
         except ConfigurationError as err:
             return DestinationPlan(destination, errors=(str(err),))
+        nested = self._nested_writes(config, destination, desired, manifest)
+        if nested:
+            return DestinationPlan(destination, errors=nested)
         outside = self._profiles.get(destination.profile).outside
         diff = DestinationDiff(
             destination.path,
@@ -391,6 +395,49 @@ class Planner:
             outputs=self._outputs(desired),
             requires=tuple(desired.requires),
         )
+
+    def _nested_writes(
+        self,
+        config: Config,
+        destination: DestinationConfig,
+        desired: DesiredState,
+        manifest: Manifest,
+    ) -> tuple[str, ...]:
+        """Return errors for paths this destination would touch in a nested one.
+
+        A ``files`` destination may sit inside another destination (decision
+        0036), but the outer one must never write, or still own, a path inside
+        it: two owners of one file would fight over it on every run.
+        """
+        root = destination.path.resolve()
+        inner = sorted(
+            (other.path.resolve(), other.name)
+            for other in config.destinations.values()
+            if other.name != destination.name
+            and other.path.resolve() != root
+            and other.path.resolve().is_relative_to(root)
+        )
+        if not inner:
+            return ()
+        paths = {
+            *desired.files,
+            *desired.blocks,
+            *desired.entries,
+            *manifest.files,
+            *manifest.blocks,
+            *manifest.entries,
+        }
+        errors: list[str] = []
+        for path in sorted(paths):
+            target = Path(os.path.normpath(root / path))
+            for folder, name in inner:
+                if target == folder or target.is_relative_to(folder):
+                    errors.append(
+                        f"{path}: lies inside destination '{name}' ({folder});"
+                        " move that destination or exclude the item here"
+                    )
+                    break
+        return tuple(errors)
 
     def _disabled_paths(
         self,

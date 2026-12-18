@@ -81,6 +81,56 @@ class TestConfigLoader:
         with pytest.raises(ConfigurationError, match=message):
             ConfigLoader(ProfileRegistry(), environment).load(path)
 
+    @pytest.mark.parametrize(
+        ("destinations", "message"),
+        [
+            (
+                {
+                    "agents": {"path": "home/.agents"},
+                    "context": {"profile": "files", "path": "home/.agents/context"},
+                },
+                None,
+            ),
+            (
+                {
+                    "context": {"profile": "files", "path": "ctx"},
+                    "inner": {"profile": "generic", "path": "ctx/sub"},
+                },
+                "only a files destination may sit inside another",
+            ),
+            (
+                {
+                    "agents": {"path": "home/.agents"},
+                    "context": {"profile": "files", "path": "home/.agents"},
+                },
+                "overlap",
+            ),
+            ({"files": {}}, "path is required for profile 'files'"),
+        ],
+    )
+    def test_files_destinations_may_nest(
+        self,
+        tmp_path: Path,
+        environment: Environment,
+        destinations: dict[str, object],
+        message: str | None,
+    ) -> None:
+        """Only a files destination may sit inside another destination."""
+        path = tmp_path / "config.json"
+        path.write_text(
+            json.dumps({"version": 1, "destinations": destinations}), encoding="utf-8"
+        )
+        loader = ConfigLoader(ProfileRegistry(), environment)
+
+        if message is None:
+            config = loader.load(path)
+            assert config.destinations["context"].profile == "files", (
+                f"Expected a nested files destination, got {config.destinations!r}"
+            )
+            return
+        with pytest.raises(ConfigurationError, match=message):
+            loader.load(path)
+
     def test_missing_config_reports_init_hint(
         self, tmp_path: Path, environment: Environment
     ) -> None:

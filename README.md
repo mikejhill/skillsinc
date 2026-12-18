@@ -12,7 +12,7 @@
 [![PyPI](https://img.shields.io/pypi/v/skillsinc)](https://pypi.org/project/skillsinc/)
 [![License](https://img.shields.io/github/license/mikejhill/skillsinc)](LICENSE)
 
-Write your agent skills, instructions, agents, prompts, MCP servers, reference files, and hooks once. SkillSinc copies them into Claude Code, GitHub Copilot, VS Code, Codex, and the shared `~/.agents` folder, converting formats where it must and saying so when a conversion loses something.
+Write your agent skills, instructions, agents, prompts, MCP servers, reference files, hooks, and other files once. SkillSinc copies them into Claude Code, GitHub Copilot, VS Code, Codex, and the shared `~/.agents` folder, converting formats where it must and saying so when a conversion loses something.
 
 It replaces hand-copying, symlinks, and per-tool sync scripts with a plan of the file actions a sync would perform.
 
@@ -113,6 +113,7 @@ my-agent-library/
 ├── mcp/<name>.json                   # one MCP server definition per file
 ├── resources/<name>.md               # reference files, copied as written
 ├── hooks/<name>.json                 # one Copilot CLI hook file per file
+├── files/<name>                      # folders or files copied as-is by a files destination
 └── plugins/<plugin>/                 # Claude Code plugin layout, expanded into the kinds above
 ```
 
@@ -135,11 +136,11 @@ Instructions are scoped with Copilot's `applyTo` or Claude Code's `paths`; Skill
 | `claude`  | `skills/` | `rules/<name>.md` (`paths`)  | `agents/<name>.md`   | `commands/<name>.md` | `~/.claude.json` `mcpServers`  | `resources/` + `CLAUDE.md` `@` import | `settings.json` `hooks` |
 | `copilot` | `skills/` | `instructions/`              | `agents/`            | —                    | `mcp-config.json` `mcpServers` | `resources/`                          | `hooks/`                |
 | `vscode`  | —         | `<name>.instructions.md`     | `<name>.agent.md`    | `<name>.prompt.md`   | `User/mcp.json` `servers`      | —                                     | —                       |
-| `codex`   | —         | managed block in `AGENTS.md` | `agents/<name>.toml` | —                    | `config.toml` `mcp_servers`    | —                                     | —                       |
+| `codex`   | —         | managed block in `AGENTS.md` | `agents/<name>.toml` | —                    | `config.toml` `mcp_servers`    | —                                     | `hooks.json` `hooks`    |
 | `agents`  | `skills/` | —                            | —                    | —                    | —                              | —                                     | —                       |
 | `generic` | verbatim  | verbatim                     | verbatim             | verbatim             | verbatim                       | verbatim                              | verbatim                |
 
-Run `skillsinc harnesses` for the same table. See [harness profiles](docs/guides/harness-profiles.md) for exact conversions.
+A `files` destination receives only `files/<name>` items, copied to `<path>/<name>`; it may sit inside another destination, such as `~/.agents/context` (**requires 0.14.0 or later**). An organization can ship hooks, instructions, and context folders to every user from one library: see [`examples/organization-library`](examples/organization-library). Run `skillsinc harnesses` for the same table. See [harness profiles](docs/guides/harness-profiles.md) for exact conversions.
 
 ## Commands
 
@@ -198,6 +199,8 @@ to retire a destination or remove distributed content deliberately.
 - [Decision: MCP server options and per-profile overrides](docs/decisions/0010-mcp-server-options.md)
 - [Decision: remote Git sources](docs/decisions/0019-remote-git-sources.md)
 - [Decision: project configurations](docs/decisions/0021-project-configurations.md)
+- [Decision: the files kind and profile](docs/decisions/0036-files-kind-and-profile.md)
+- [Decision: Codex hooks and current hook events](docs/decisions/0037-codex-hooks.md)
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ## License

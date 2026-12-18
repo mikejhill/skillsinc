@@ -200,6 +200,8 @@ class SourceReader:
             return self._json_items(source, kind, directory, self._check_hooks)
         if kind is Kind.RESOURCE:
             return self._resources(source, directory)
+        if kind is Kind.FILES:
+            return self._files(source, directory)
         return self._documents(source, kind, directory)
 
     # APM packages (decision 0030)
@@ -715,6 +717,57 @@ class SourceReader:
             )
         return items
 
+    def _files(self, source: SourceConfig, directory: Path) -> list[Customization]:
+        """Read ``files/<name>`` items: a folder or a single file, kept byte for byte.
+
+        Each item's assets are paths relative to where it lands, so a file is
+        one asset named ``<name>`` and a folder's assets sit under ``<name>/``.
+        Excluded names are skipped at every depth. Names that differ only in
+        letter case collide, as they would on a case-insensitive destination.
+        """
+        items: dict[str, Customization] = {}
+        for path in sorted(directory.iterdir()):
+            if self._excluded(source, path.name):
+                continue
+            folder = _probe(path, folder=True)
+            if not folder and not _probe(path, folder=False):
+                continue
+            key = path.name.casefold()
+            if key in items:
+                error = SourceError(
+                    f"two files items are named '{path.name}' (ignoring letter"
+                    f" case) in {directory}: {path}"
+                )
+                items[key] = self._unreadable(
+                    source, Kind.FILES, path.name, path.name, error
+                )
+                continue
+            try:
+                name = self._name(path.name, path)
+                if folder:
+                    assets = tuple(
+                        replace(asset, path=f"{name}/{asset.path}")
+                        for asset in self._assets(source, path, entry=None)
+                    )
+                else:
+                    assets = (self._asset(path, name),)
+            except SourceError as err:
+                items[key] = self._unreadable(
+                    source, Kind.FILES, path.name, path.name, err
+                )
+                continue
+            refusal = None if assets else "is an empty folder: nothing to copy"
+            items[key] = Customization(
+                Kind.FILES,
+                name,
+                source.name,
+                Document(frontmatter={}, body="", raw=b""),
+                name,
+                assets,
+                refusal=refusal,
+            )
+        return list(items.values())
+
     def _plugins(self, source: SourceConfig, directory: Path) -> list[Customization]:
         """Expand each ``<plugin>/`` into skills, agents, prompts, and MCP servers."""
         items: list[Customization] = []
@@ -892,8 +945,10 @@ class SourceReader:
             msg = f"{path}: {err}"
             raise FrontmatterError(msg) from err
 
-    def _assets(self, source: SourceConfig, package: Path) -> list[Asset]:
-        """Collect a skill's supporting files, skipping excluded names."""
+    def _assets(
+        self, source: SourceConfig, package: Path, entry: str | None = "SKILL.md"
+    ) -> list[Asset]:
+        """Collect a folder's files except ``entry``, skipping excluded names."""
         assets: list[Asset] = []
         for root, directories, files in os.walk(package, onerror=self._walk_error):
             directories[:] = sorted(
@@ -902,12 +957,17 @@ class SourceReader:
             for file_name in sorted(files):
                 path = Path(root) / file_name
                 relative = path.relative_to(package).as_posix()
-                if relative == "SKILL.md" or self._excluded(source, file_name):
+                if relative == entry or self._excluded(source, file_name):
                     continue
-                mode = path.stat().st_mode
-                executable = bool(mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
-                assets.append(Asset(relative, path.read_bytes(), executable))
+                assets.append(self._asset(path, relative))
         return assets
+
+    @staticmethod
+    def _asset(path: Path, relative: str) -> Asset:
+        """Read one file as an asset at ``relative``, keeping its executable bit."""
+        mode = path.stat().st_mode
+        executable = bool(mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
+        return Asset(relative, path.read_bytes(), executable)
 
     @staticmethod
     def _walk_error(error: OSError) -> None:
@@ -1117,12 +1177,20 @@ class SourceReader:
         file_name = item.file_name
         if file_name.startswith(item.name) and item.kind is not Kind.SKILL:
             file_name = name + file_name.removeprefix(item.name)
+        assets = item.assets
+        if item.kind is Kind.FILES:
+            # A files item's assets are placed under its name
+            assets = tuple(
+                replace(asset, path=name + asset.path.removeprefix(item.name))
+                for asset in assets
+            )
         note = f"renamed from '{item.name}' by sources.{item.source}.rename"
         return replace(
             item,
             name=name,
             document=document,
             file_name=file_name,
+            assets=assets,
             notes=(*item.notes, note),
             renamed_by=key,
         )

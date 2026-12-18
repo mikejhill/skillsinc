@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import ClassVar, Final, override
 
@@ -23,6 +23,7 @@ from skillsinc.models import (
 )
 from skillsinc.paths import Environment
 from skillsinc.profiles.base import SERVER_OPTIONS, Profile
+from skillsinc.profiles.hooks import CODEX, ConvertedHooks
 
 INSTRUCTION_POLICY: Final = LossPolicy(
     carried=frozenset({"applyTo", "paths"}), ignored=frozenset({"name", "description"})
@@ -53,7 +54,8 @@ class CodexProfile(Profile):
         "agents": frozenset({Kind.SKILL}),
     }
     summary: ClassVar[str] = (
-        "Codex: AGENTS.md block, agents/<name>.toml, config.toml mcp_servers"
+        "Codex: AGENTS.md block, agents/<name>.toml, config.toml mcp_servers,"
+        " hooks.json"
     )
     outside: ClassVar[frozenset[str]] = frozenset({PROJECT_AGENTS})
     project_folder: ClassVar[str] = ".codex"
@@ -63,8 +65,9 @@ class CodexProfile(Profile):
         Kind.AGENT: Support.CONVERTED,
         Kind.PROMPT: Support.UNSUPPORTED,
         Kind.MCP: Support.CONVERTED,
-        Kind.HOOK: Support.UNSUPPORTED,
+        Kind.HOOK: Support.CONVERTED,
         Kind.RESOURCE: Support.UNSUPPORTED,
+        Kind.FILES: Support.UNSUPPORTED,
     }
 
     @override
@@ -75,23 +78,29 @@ class CodexProfile(Profile):
     @override
     def render(self, item: Customization) -> Rendering:
         """Merge instructions and servers into shared files; write agent files."""
+        converters: dict[Kind, Callable[[Customization], Rendering]] = {
+            Kind.MCP: self.server,
+            Kind.AGENT: self.custom_agent,
+            Kind.HOOK: self.hooks,
+            Kind.INSTRUCTION: self._instruction,
+        }
+        converter = converters.get(item.kind)
+        if converter is not None:
+            return converter(item)
         if item.kind is Kind.SKILL:
             return self.refuse_kind(
                 item,
                 "Codex reads skills from an agents destination"
                 f" ({'~/.agents' if self.project is None else '.agents'})",
             )
-        if item.kind is Kind.MCP:
-            return self.server(item)
         if item.kind is Kind.RESOURCE:
             return self.refuse_kind(
                 item, "route resources to a claude or copilot destination"
             )
-        if item.kind is Kind.AGENT:
-            return self.custom_agent(item)
-        if item.kind is not Kind.INSTRUCTION:
-            return self.refuse_kind(item)
+        return self.refuse_kind(item)
 
+    def _instruction(self, item: Customization) -> Rendering:
+        """Add an instructions file to the managed block in ``AGENTS.md``."""
         # Path scoping becomes advisory text
         frontmatter = item.document.frontmatter
         losses = INSTRUCTION_POLICY.losses(frontmatter)
@@ -111,6 +120,29 @@ class CodexProfile(Profile):
         # A project's AGENTS.md sits at its root, beside .codex
         agents = "AGENTS.md" if self.project is None else PROJECT_AGENTS
         return Rendering(blocks=(BlockOutput(agents, body),), losses=tuple(losses))
+
+    # Hooks (decision 0037)
+
+    @staticmethod
+    def hooks(item: Customization) -> Rendering:
+        """Convert a Copilot hook file into ``hooks.json`` matcher groups per event.
+
+        Codex reads the user's hooks from ``hooks.json`` beside ``config.toml``
+        and a project's from ``.codex/hooks.json``, in Claude Code's shape.
+        """
+        if item.document.frontmatter.get("disableAllHooks") is True:
+            return Rendering.refuse("sets disableAllHooks, so none of its hooks run")
+        hooks = item.document.frontmatter.get("hooks")
+        converted = ConvertedHooks.convert(
+            hooks if isinstance(hooks, dict) else {}, CODEX
+        )
+        if not converted.events:
+            return Rendering.refuse("has no hooks Codex can run")
+        entries = tuple(
+            EntryOutput("hooks.json", "hooks", event, groups, merge=True)
+            for event, groups in sorted(converted.events.items())
+        )
+        return Rendering(entries=entries, losses=tuple(converted.losses))
 
     # Agents
 

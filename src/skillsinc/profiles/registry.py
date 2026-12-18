@@ -9,7 +9,7 @@ from skillsinc.profiles.base import Profile
 from skillsinc.profiles.claude import ClaudeProfile
 from skillsinc.profiles.codex import CodexProfile
 from skillsinc.profiles.copilot import CopilotProfile, VSCodeProfile
-from skillsinc.profiles.shared import AgentsProfile, GenericProfile
+from skillsinc.profiles.shared import AgentsProfile, FilesProfile, GenericProfile
 
 
 class ProfileRegistry:
@@ -23,6 +23,7 @@ class ProfileRegistry:
             CodexProfile(),
             AgentsProfile(),
             GenericProfile(),
+            FilesProfile(),
         )
         self._profiles = {profile.name: profile for profile in profiles or defaults}
 

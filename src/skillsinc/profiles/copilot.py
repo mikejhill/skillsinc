@@ -18,7 +18,7 @@ from skillsinc.models import (
     Support,
 )
 from skillsinc.paths import Environment
-from skillsinc.profiles.base import Profile
+from skillsinc.profiles.base import FILES_HINT, Profile
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +50,7 @@ VSCODE_REFUSALS: Final = {
         "VS Code reads user hooks from Copilot CLI and Claude Code"
         " locations; route hooks to a copilot or claude destination"
     ),
+    Kind.FILES: FILES_HINT,
 }
 
 
@@ -83,6 +84,7 @@ class CopilotProfile(Profile):
         Kind.MCP: Support.EXACT,
         Kind.HOOK: Support.EXACT,
         Kind.RESOURCE: Support.EXACT,
+        Kind.FILES: Support.UNSUPPORTED,
     }
 
     @override
@@ -115,6 +117,8 @@ class CopilotProfile(Profile):
                 rendering = self.copy_file(
                     item, COPY_PATHS[item.kind].format(name=item.name)
                 )
+            case Kind.FILES:
+                rendering = self.refuse_kind(item)
             case _:
                 return assert_never(item.kind)
         return rendering
@@ -167,6 +171,7 @@ class VSCodeProfile(Profile):
         Kind.MCP: Support.CONVERTED,
         Kind.HOOK: Support.UNSUPPORTED,
         Kind.RESOURCE: Support.UNSUPPORTED,
+        Kind.FILES: Support.UNSUPPORTED,
     }
     outside: ClassVar[frozenset[str]] = frozenset({"../mcp.json"})
     project_folder: ClassVar[str] = ".vscode"
@@ -256,7 +261,7 @@ class VSCodeProfile(Profile):
                 return self.prompt(item, f"{item.name}.prompt.md")
             case Kind.MCP:
                 return self.server_entry(item, "../mcp.json", "servers")
-            case Kind.SKILL | Kind.HOOK | Kind.RESOURCE:
+            case Kind.SKILL | Kind.HOOK | Kind.RESOURCE | Kind.FILES:
                 return self.refuse_kind(item, VSCODE_REFUSALS[item.kind])
         return assert_never(item.kind)
 
@@ -264,4 +269,6 @@ class VSCodeProfile(Profile):
         """Write a server into a project's ``.vscode/mcp.json``; refuse the rest."""
         if item.kind is Kind.MCP:
             return self.server_entry(item, "mcp.json", "servers")
+        if item.kind is Kind.FILES:
+            return self.refuse_kind(item)
         return self.refuse_kind(item, PROJECT_VSCODE_REFUSAL)

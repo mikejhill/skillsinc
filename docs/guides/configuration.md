@@ -95,23 +95,23 @@ Optional. A directory, relative to the file, that makes this a [project configur
 
 ## `sources.<name>`
 
-| Key        | Required | Default                                                                               | Meaning                                                               |
-| ---------- | -------- | ------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `path`     | one of   | —                                                                                     | Library directory                                                     |
-| `github`   | one of   | —                                                                                     | GitHub repository `owner/repo`; see [remote sources](#remote-sources) |
-| `git`      | one of   | —                                                                                     | Any Git URL; see [remote sources](#remote-sources)                    |
-| `exclude`  | no       | `[".*", "INTENT.md", "*.intent.md", "__pycache__", "*.pyc"]`                          | File and directory names never read                                   |
-| `include`  | no       | `["*/*"]`                                                                             | Resource selectors this source offers; others are left out            |
-| `disabled` | no       | `[]`                                                                                  | Resource selectors suppressed across every route from this source     |
-| `rename`   | no       | `{}`                                                                                  | New item names by exact selector; see below                           |
-| `secrets`  | no       | `true` for `path`, `false` for `github`/`git`                                         | Let MCP servers use [this machine's secrets](#mcp-server-secrets)     |
-| `layout`   | no       | `skills`, `instructions`, `agents`, `prompts`, `mcp`, `resources`, `hooks`, `plugins` | Object mapping a kind (or `plugins`) to its subdirectory              |
-| `format`   | no       | `"library"`                                                                           | `"apm"` reads the directory as one [APM package](#apm-packages)       |
-| `mcp`      | no       | `true` for `path`, `false` for `github`/`git`                                         | Format `apm` only: sync the package's MCP servers                     |
+| Key        | Required | Default                                                                                        | Meaning                                                               |
+| ---------- | -------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `path`     | one of   | —                                                                                              | Library directory                                                     |
+| `github`   | one of   | —                                                                                              | GitHub repository `owner/repo`; see [remote sources](#remote-sources) |
+| `git`      | one of   | —                                                                                              | Any Git URL; see [remote sources](#remote-sources)                    |
+| `exclude`  | no       | `[".*", "INTENT.md", "*.intent.md", "__pycache__", "*.pyc"]`                                   | File and directory names never read                                   |
+| `include`  | no       | `["*/*"]`                                                                                      | Resource selectors this source offers; others are left out            |
+| `disabled` | no       | `[]`                                                                                           | Resource selectors suppressed across every route from this source     |
+| `rename`   | no       | `{}`                                                                                           | New item names by exact selector; see below                           |
+| `secrets`  | no       | `true` for `path`, `false` for `github`/`git`                                                  | Let MCP servers use [this machine's secrets](#mcp-server-secrets)     |
+| `layout`   | no       | `skills`, `instructions`, `agents`, `prompts`, `mcp`, `resources`, `hooks`, `files`, `plugins` | Object mapping a kind (or `plugins`) to its subdirectory              |
+| `format`   | no       | `"library"`                                                                                    | `"apm"` reads the directory as one [APM package](#apm-packages)       |
+| `mcp`      | no       | `true` for `path`, `false` for `github`/`git`                                                  | Format `apm` only: sync the package's MCP servers                     |
 
 A missing kind directory means the library has none of that kind. Each `plugins/<plugin>/` directory is expanded into the kinds above ([decision 0005](../decisions/0005-plugins-expand-into-kinds.md)); a plugin manifest that names a different plugin or relocates `skills`, `agents`, `commands`, or `mcpServers` fails the source, as does a missing library directory.
 
-An invalid item fails only itself ([decision 0022](../decisions/0022-item-errors-and-renames.md)): a skill without `SKILL.md` or `description`, invalid frontmatter, an unsafe name, two files with the same name, an item name used by both the library and a plugin, an MCP server file that is not a JSON object with exactly one of `command` or `url`, or a hook file without `"version": 1` and a `hooks` object of event arrays. Every destination a route sends that item to is blocked and lists every such item; other destinations sync normally. Leave it out with `include`, a route `exclude`, or `disabled`, or fix it in the library.
+An invalid item fails only itself ([decision 0022](../decisions/0022-item-errors-and-renames.md)): a skill without `SKILL.md` or `description`, invalid frontmatter, an unsafe name, two files with the same name, an item name used by both the library and a plugin, an MCP server file that is not a JSON object with exactly one of `command` or `url`, or a hook file without `"version": 1` and a `hooks` object of event arrays, or two `files` entries whose names differ only in letter case. Every destination a route sends that item to is blocked and lists every such item; other destinations sync normally. Leave it out with `include`, a route `exclude`, or `disabled`, or fix it in the library.
 
 A skill whose frontmatter `name` differs from its directory is accepted, as the Agent Skills client guide recommends. The directory stays the item's name, and the copy's `name` line is rewritten to match, so every harness sees one name; `plan --verbose` notes each correction.
 
@@ -170,14 +170,14 @@ Starting with **0.12.0**, `"format": "apm"` reads a source as one [APM](https://
 
 SkillSinc picks the package shape APM would, and reads only that one:
 
-| Shape                                                           | Read as                                                     |
-| --------------------------------------------------------------- | ----------------------------------------------------------- |
-| `plugin.json` or `.claude-plugin/plugin.json`                   | One plugin, unless `apm.yml` has `.apm/` or dependencies    |
-| `SKILL.md` at the root                                          | One skill, named by `apm.yml` `name` or else the folder     |
-| `skills/<name>/SKILL.md`                                        | Skills                                                      |
-| `.apm/skills`, `instructions`, `agents`, `prompts`, `hooks`     | Those kinds                                                 |
-| `apm.yml` with dependencies only                                | MCP servers only                                            |
-| `hooks/*.json` only                                             | Hooks                                                       |
+| Shape                                                       | Read as                                                  |
+| ----------------------------------------------------------- | -------------------------------------------------------- |
+| `plugin.json` or `.claude-plugin/plugin.json`               | One plugin, unless `apm.yml` has `.apm/` or dependencies |
+| `SKILL.md` at the root                                      | One skill, named by `apm.yml` `name` or else the folder  |
+| `skills/<name>/SKILL.md`                                    | Skills                                                   |
+| `.apm/skills`, `instructions`, `agents`, `prompts`, `hooks` | Those kinds                                              |
+| `apm.yml` with dependencies only                            | MCP servers only                                         |
+| `hooks/*.json` only                                         | Hooks                                                    |
 
 - **`apm.yml`.** Optional, except for a package of MCP servers only. A manifest that is not a YAML mapping, uses anchors or aliases, repeats a top-level key, or lacks a quoted `name` or `version` fails the source. Unknown keys, a version that is not semantic, and `dependencies.apm` print `warning:` lines without failing the run: dependencies are not resolved, so add each as its own source. `scripts`, `targets`, `devDependencies`, `lsp`, and other settings are ignored and never run.
 - **MCP servers.** Each `dependencies.mcp` entry with `registry: false` becomes an MCP server named by the last `/` part of `name`: `stdio` gives `command`, `args`, and `env`; `http`, `streamable-http`, and `sse` give `type`, `url`, and `headers`. Registry entries are skipped. `${VAR}`, `${env:VAR}`, and `<VAR>` become `${secret:VAR}` ([secrets](#mcp-server-secrets)), which requires `secrets: true`; the value comes from the secrets file or `SKILLSINC_SECRET_VAR`, not from `VAR`. A server with `${input:...}` or another placeholder, or whose `command` or `args` names a file in the package, is skipped. With `mcp` false, every server in the package is skipped, including a plugin's `.mcp.json`.
@@ -186,13 +186,29 @@ SkillSinc picks the package shape APM would, and reads only that one:
 
 ## `destinations.<name>`
 
-| Key       | Required      | Default                   | Meaning                                |
-| --------- | ------------- | ------------------------- | -------------------------------------- |
-| `profile` | no            | the destination name      | One of `skillsinc harnesses`           |
-| `path`    | for `generic` | the profile's user folder | Directory the harness reads            |
-| `enabled` | no            | `true`                    | `false` skips the destination entirely |
+| Key       | Required               | Default                   | Meaning                                |
+| --------- | ---------------------- | ------------------------- | -------------------------------------- |
+| `profile` | no                     | the destination name      | One of `skillsinc harnesses`           |
+| `path`    | for `generic`, `files` | the profile's user folder | Directory the harness reads            |
+| `enabled` | no                     | `true`                    | `false` skips the destination entirely |
 
-Destinations may not share or nest directories. Profile defaults honour `CLAUDE_CONFIG_DIR`, `COPILOT_HOME`, `CODEX_HOME`, and `APPDATA`.
+Destinations may not share or nest directories, with one exception: a `files` destination may sit inside another destination, such as `~/.agents/context` inside `~/.agents` ([decision 0036](../decisions/0036-files-kind-and-profile.md)). If the outer destination would write a path inside it, that destination is blocked and the plan names the path. Profile defaults honour `CLAUDE_CONFIG_DIR`, `COPILOT_HOME`, `CODEX_HOME`, and `APPDATA`.
+
+### Deliver folders with the `files` profile
+
+Starting with **0.14.0**, a library's `files/` folder holds content no harness reads by itself: context folders for a tool such as `skill-context`, templates, or snippets. Each entry is one item, `files/<name>`: a folder (every file under it) or a single file. A destination with `"profile": "files"` copies each item byte for byte to `<path>/<name>`, owns it, and removes it when the item leaves the library or is disabled:
+
+```jsonc
+"destinations": {
+  "agents": {},
+  "context": { "profile": "files", "path": "~/.agents/context" },
+},
+"routes": [
+  { "sources": ["acme"], "destinations": ["context"], "include": ["files/*"] },
+],
+```
+
+Harness profiles refuse `files` items; `generic` copies them to `files/<name>`. Hidden files, `INTENT.md`, and `*.intent.md` stay out through the source's `exclude`. Put each library's files under its own name (`files/acme/`), because two sources writing one path with different content block the destination. To replace one organization item with your own, list its selector in that source's `disabled` (`"disabled": ["files/acme-java"]`) and ship yours from another source. [`examples/organization-library`](../../examples/organization-library) shows a complete organization library: hooks for Claude Code, Copilot CLI, and Codex, an always-on instruction, and context folders.
 
 ### Links and junctions
 
@@ -352,7 +368,7 @@ The harness entry is translated back into the library format: Codex's `http_head
 
 ### Disable resources while preserving their sources
 
-Starting with **0.4.0**, set `sources.<name>.disabled` to suppress individual skills, instructions, agents, prompts, MCP servers, resources, or hooks across every route from that source:
+Starting with **0.4.0**, set `sources.<name>.disabled` to suppress individual skills, instructions, agents, prompts, MCP servers, resources, hooks, or files items across every route from that source:
 
 ```json
 {
@@ -365,7 +381,7 @@ Starting with **0.4.0**, set `sources.<name>.disabled` to suppress individual sk
 }
 ```
 
-This is a source entry within a complete configuration; keep its destinations and routes. Selectors are case-sensitive `kind/name` or `plugins/plugin/kind/name`. Kinds are `skills`, `instructions`, `agents`, `prompts`, `mcp`, `resources`, `hooks`, or `*`; names and plugin names accept glob patterns. Use logical item names, without `.md`, `.instructions.md`, or `.json` extensions. `skills/review` also matches a plugin's skill named `review`; use `plugins/kit/skills/review` to limit it to that plugin. Invalid selectors or non-string lists fail configuration validation.
+This is a source entry within a complete configuration; keep its destinations and routes. Selectors are case-sensitive `kind/name` or `plugins/plugin/kind/name`. Kinds are `skills`, `instructions`, `agents`, `prompts`, `mcp`, `resources`, `hooks`, `files`, or `*`; names and plugin names accept glob patterns. Use logical item names, without `.md`, `.instructions.md`, or `.json` extensions. `skills/review` also matches a plugin's skill named `review`; use `plugins/kit/skills/review` to limit it to that plugin. Invalid selectors or non-string lists fail configuration validation.
 
 Precedence is explicit: route `include` selects items; that route's `exclude` drops them; any remaining match from another route can still select them. A source's `disabled` list then overrides **all** routes, including explicit includes and `allow_lossy`. It affects only that named source. Remove a selector to enable the item again. Source files are never edited, moved, or deleted. Disabled items are still read and validated with their source; a broken source still blocks cleanup.
 

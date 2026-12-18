@@ -390,6 +390,89 @@ class TestResources:
         )
 
 
+class TestFilesItems:
+    """A ``files`` item is a folder or a file under ``files/``, copied as bytes."""
+
+    def test_reads_folders_and_single_files_with_exclusions(
+        self, tmp_path: Path
+    ) -> None:
+        """Folder assets sit under the item name; excluded names are skipped."""
+        folder = tmp_path / "files/acme"
+        (folder / "acme-jira").mkdir(parents=True)
+        (folder / "acme-java.md").write_bytes(b"---\nname: acme-java\n---\nJava.\r\n")
+        (folder / "acme-jira/CONTEXT.md").write_bytes(b"Jira.\n")
+        (folder / "INTENT.md").write_bytes(b"Why.\n")
+        (folder / ".hidden").write_bytes(b"Hidden.\n")
+        (folder / "acme-jira/notes.intent.md").write_bytes(b"Why.\n")
+        script = tmp_path / "files/run.sh"
+        script.write_bytes(b"#!/bin/sh\n")
+        script.chmod(0o755)
+        (tmp_path / "files/.git").mkdir()
+
+        items = SourceReader().read(Builder.source(tmp_path))
+
+        assert [
+            (item.selector, [(a.path, a.content) for a in item.assets])
+            for item in items
+        ] == [
+            (
+                "files/acme",
+                [
+                    ("acme/acme-java.md", b"---\nname: acme-java\n---\nJava.\r\n"),
+                    ("acme/acme-jira/CONTEXT.md", b"Jira.\n"),
+                ],
+            ),
+            ("files/run.sh", [("run.sh", b"#!/bin/sh\n")]),
+        ], f"Expected one folder and one file item, got {items!r}"
+        if os.name != "nt":
+            assert items[1].assets[0].executable, "Expected the executable bit kept"
+
+    def test_empty_folder_is_refused(self, tmp_path: Path) -> None:
+        """A folder holding only excluded files has nothing to copy."""
+        (tmp_path / "files/empty").mkdir(parents=True)
+        (tmp_path / "files/empty/INTENT.md").write_text("Why.\n", encoding="utf-8")
+
+        (item,) = SourceReader().read(Builder.source(tmp_path))
+
+        assert item.refusal is not None, f"Expected a refusal, got {item!r}"
+        assert "nothing to copy" in item.refusal, f"Unexpected refusal {item!r}"
+
+    def test_invalid_name_marks_the_item(self, tmp_path: Path) -> None:
+        """A name unsafe as a path segment marks the item."""
+        (tmp_path / "files").mkdir()
+        (tmp_path / "files/-bad").write_text("x\n", encoding="utf-8")
+
+        assert_item_error(
+            SourceReader().read(Builder.source(tmp_path)), "invalid customization name"
+        )
+
+    def test_case_only_names_mark_the_item(self, tmp_path: Path) -> None:
+        """Names differing only in case collide on case-insensitive systems."""
+        (tmp_path / "files").mkdir()
+        (tmp_path / "files/Acme").write_text("a\n", encoding="utf-8")
+        probe = tmp_path / "files/acme"
+        if probe.exists():
+            pytest.skip("case-insensitive file system")
+        probe.write_text("b\n", encoding="utf-8")
+
+        assert_item_error(
+            SourceReader().read(Builder.source(tmp_path)), "ignoring letter case"
+        )
+
+    def test_rename_moves_every_asset(self, tmp_path: Path) -> None:
+        """A renamed folder places its files under the new name."""
+        (tmp_path / "files/acme").mkdir(parents=True)
+        (tmp_path / "files/acme/a.md").write_text("A\n", encoding="utf-8")
+        source = replace(Builder.source(tmp_path), rename={"files/acme": "acme-eu"})
+
+        (item,) = SourceReader().read(source)
+
+        assert (item.selector, [asset.path for asset in item.assets]) == (
+            "files/acme-eu",
+            ["acme-eu/a.md"],
+        ), f"Expected renamed assets, got {item!r}"
+
+
 class TestPluginExpansion:
     """Plugins expand into existing kinds and name every part they cannot carry."""
 

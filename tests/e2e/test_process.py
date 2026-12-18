@@ -39,7 +39,15 @@ class TestEntryPoint:
         result = cli.run("harnesses")
 
         names = {line.split()[0] for line in result.stdout.splitlines()[1:] if line}
-        expected = {"claude", "copilot", "vscode", "codex", "agents", "generic"}
+        expected = {
+            "claude",
+            "copilot",
+            "vscode",
+            "codex",
+            "agents",
+            "generic",
+            "files",
+        }
         assert (result.status, names) == (0, expected), (
             f"Expected exit 0 and {expected!r}, got {result.status}: {names!r}"
         )

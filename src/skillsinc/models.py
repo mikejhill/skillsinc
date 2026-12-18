@@ -40,6 +40,7 @@ class Kind(StrEnum):
     MCP = "mcp"
     RESOURCE = "resources"
     HOOK = "hooks"
+    FILES = "files"
 
 
 class Support(StrEnum):
@@ -74,7 +75,8 @@ class Document:
 
     MCP server and hook definitions are JSON files: ``frontmatter`` holds the
     parsed object and ``body`` is empty. A resource is copied as written, so
-    only ``raw`` is set.
+    only ``raw`` is set. A ``files`` item keeps its bytes in its assets, so
+    its document is empty.
     """
 
     frontmatter: Frontmatter
