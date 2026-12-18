@@ -2,7 +2,7 @@
 
 This record defines the library format for hooks and how SkillSinc writes them for each harness. It is for anyone extending hook support to another harness.
 
-- **Status:** Accepted
+- **Status:** Accepted; Codex hooks and the event lists were extended by [decision 0038](0038-codex-hooks.md)
 - **Date:** 2026-10-20
 
 ## Context

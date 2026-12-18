@@ -52,6 +52,22 @@
             ]
           },
           "description": "A destination named generic uses the generic profile unless it names another, and then needs path."
+        },
+        "files": {
+          "$ref": "#/$defs/destination",
+          "if": {
+            "not": {
+              "required": [
+                "profile"
+              ]
+            }
+          },
+          "then": {
+            "required": [
+              "path"
+            ]
+          },
+          "description": "A destination named files uses the files profile unless it names another, and then needs path."
         }
       }
     },
@@ -88,7 +104,7 @@
       "type": "array",
       "items": {
         "type": "string",
-        "pattern": "^(?:(?:\\*|skills|instructions|agents|prompts|mcp|resources|hooks)/(?!\\.\\.?(?:/|$))[^/\\\\]*[^/\\\\\\s][^/\\\\]*|plugins/(?!\\.\\.?(?:/|$))[^/\\\\]*[^/\\\\\\s][^/\\\\]*/(?:\\*|skills|instructions|agents|prompts|mcp|resources|hooks)/(?!\\.\\.?(?:/|$))[^/\\\\]*[^/\\\\\\s][^/\\\\]*)$",
+        "pattern": "^(?:(?:\\*|skills|instructions|agents|prompts|mcp|resources|hooks|files)/(?!\\.\\.?(?:/|$))[^/\\\\]*[^/\\\\\\s][^/\\\\]*|plugins/(?!\\.\\.?(?:/|$))[^/\\\\]*[^/\\\\\\s][^/\\\\]*/(?:\\*|skills|instructions|agents|prompts|mcp|resources|hooks|files)/(?!\\.\\.?(?:/|$))[^/\\\\]*[^/\\\\\\s][^/\\\\]*)$",
         "description": "kind/name or plugins/plugin/kind/name; kind is a supported kind or *; glob patterns allowed."
       }
     },
@@ -147,6 +163,9 @@
               "$ref": "#/$defs/text"
             },
             "hooks": {
+              "$ref": "#/$defs/text"
+            },
+            "files": {
               "$ref": "#/$defs/text"
             },
             "plugins": {
@@ -307,13 +326,14 @@
             "vscode",
             "codex",
             "agents",
-            "generic"
+            "generic",
+            "files"
           ],
           "description": "Harness profile. Default: the destination name."
         },
         "path": {
           "$ref": "#/$defs/text",
-          "description": "Directory the harness reads. Required for generic."
+          "description": "Directory the harness reads. Required for generic and files."
         },
         "enabled": {
           "type": "boolean",
@@ -326,7 +346,10 @@
         ],
         "properties": {
           "profile": {
-            "const": "generic"
+            "enum": [
+              "generic",
+              "files"
+            ]
           }
         }
       },

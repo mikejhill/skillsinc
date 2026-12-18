@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "hooks": {
+    "postToolUse": [
+      { "matcher": "skill", "command": "uvx skill-context@1.0.0 hook", "timeoutSec": 30 }
+    ],
+    "userPromptSubmitted": [
+      { "command": "uvx skill-context@1.0.0 hook", "timeoutSec": 30 }
+    ],
+    "preCompact": [
+      { "command": "uvx skill-context@1.0.0 hook", "timeoutSec": 30 }
+    ]
+  }
+}

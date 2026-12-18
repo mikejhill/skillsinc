@@ -25,6 +25,7 @@ class AgentsProfile(Profile):
         Kind.MCP: Support.UNSUPPORTED,
         Kind.HOOK: Support.UNSUPPORTED,
         Kind.RESOURCE: Support.UNSUPPORTED,
+        Kind.FILES: Support.UNSUPPORTED,
     }
 
     @override
@@ -57,4 +58,36 @@ class GenericProfile(Profile):
         """Copy ``item`` to ``<kind>/`` under its original file name."""
         if item.kind is Kind.SKILL:
             return self.copy_skill(item)
+        if item.kind is Kind.FILES:
+            return self.copy_files(item, Kind.FILES.value)
         return self.copy_file(item, f"{item.kind}/{item.file_name}")
+
+
+class FilesProfile(Profile):
+    """Any directory: places each ``files`` item at ``<path>/<name>``, byte for byte.
+
+    It knows no harness, so it holds only the generic ``files`` kind: folders
+    of context, templates, or snippets that another tool reads from a fixed
+    place. Unlike ``generic`` it adds no ``files/`` level.
+    """
+
+    name: ClassVar[str] = "files"
+    summary: ClassVar[str] = "files items copied to <path>/<name> (path required)"
+    support: ClassVar[Mapping[Kind, Support]] = {
+        kind: Support.EXACT if kind is Kind.FILES else Support.UNSUPPORTED
+        for kind in Kind
+    }
+
+    @override
+    def user_path(self, environment: Environment) -> None:
+        """Return None: a files destination always needs an explicit path."""
+        return
+
+    @override
+    def render(self, item: Customization) -> Rendering:
+        """Copy a ``files`` item; refuse every other kind."""
+        if item.kind is Kind.FILES:
+            return self.copy_files(item)
+        return Rendering.refuse(
+            f"a files destination holds only files items, not {item.kind}"
+        )

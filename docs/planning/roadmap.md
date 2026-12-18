@@ -7,7 +7,7 @@ This is the prioritized list of work after the 2026-10 rebuild, with enough cont
 | Area                                                  | State                                                                                                                            |
 | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | CLI (`init`, `plan`, `sync`, `profiles`, `harnesses`) | Complete, tested                                                                                                                 |
-| Profiles                                              | `claude`, `copilot`, `vscode`, `codex`, `agents`, `generic`                                                                      |
+| Profiles                                              | `claude`, `copilot`, `vscode`, `codex`, `agents`, `generic`, `files`                                                             |
 | MCP servers                                           | Claude Code, Copilot CLI, VS Code, Codex; see the [gap list](gap-list.md)                                                        |
 | Harness locations                                     | Verified on Windows on 2026-10-21 for Claude Code, Copilot CLI, and Codex; see [harness profiles](../guides/harness-profiles.md) |
 | Releases                                              | Automated with release-please; see [releasing](../guides/releasing.md)                                                           |
@@ -24,7 +24,6 @@ that every harness discovers or applies the generated content on each OS.
 ## Later
 
 - **APM dependency resolution.** Phase 2 of [decision 0030](../decisions/0030-apm-sources.md): an `apm` source type that resolves `dependencies.apm` (transitive packages, semver tags, single-file dependencies) with a lock under `$XDG_STATE_HOME/skillsinc/apm/`. Start only after `"format": "apm"` has been used on real packages.
-- **Codex hooks.** Waiting until Codex's user hook location is confirmed; see gap 2 in the [gap list](gap-list.md).
 - **More profiles.** Cursor (`~/.cursor`), Gemini CLI (`~/.gemini`), OpenCode (`~/.config/opencode`). Each is one class plus tests; verify locations against vendor docs.
 - **Project-scope destinations.** Writing into a repository's `.github/` or `.claude/` folders. Profiles currently assume user-level folders.
 - **`skillsinc release <destination>`.** Drop a destination's manifest deliberately (today: delete the manifest file by hand, as the error message explains).

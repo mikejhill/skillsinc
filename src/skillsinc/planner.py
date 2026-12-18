@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final
 
-from skillsinc.config import Config, DestinationConfig, RouteConfig
+from skillsinc.config import NESTABLE, Config, DestinationConfig, RouteConfig
 from skillsinc.diff import ALL_PATHS, DestinationDiff
 from skillsinc.exceptions import ConfigurationError, SourceError
 from skillsinc.manifest import Manifest, ManifestStore
@@ -37,6 +38,37 @@ class Covers:
 
     plans: Mapping[str, DestinationPlan]
     applied: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class Neighbour:
+    """A configured destination or source a retired destination must not disturb."""
+
+    label: str
+    root: Path
+    owned: frozenset[Path] = frozenset()
+    """Absolute paths a destination's manifest owns; empty for a source."""
+    nestable: bool = False
+    """True for a ``files`` destination, which may sit inside another."""
+    source: bool = False
+
+    def clashes(self, root: Path, owned: frozenset[Path]) -> bool:
+        """Return True if retiring ``root``, which owns ``owned``, would touch this.
+
+        Equal roots always clash (usually a rename). A retired root inside a
+        configured destination is safe while that destination owns nothing
+        under it; a configured files destination inside the retired root is
+        safe while the retired one owns nothing under it.
+        """
+        if root == self.root:
+            return True
+        if root.is_relative_to(self.root):
+            return self.source or any(path.is_relative_to(root) for path in self.owned)
+        if self.root.is_relative_to(root):
+            return not self.nestable or any(
+                path.is_relative_to(self.root) for path in owned
+            )
+        return False
 
 
 @dataclass(slots=True)
@@ -155,10 +187,15 @@ class Planner:
         """
         owner = self._config_key(config)
         configured = [
-            (f"destination '{destination.name}'", destination.path.resolve())
+            Neighbour(
+                f"destination '{destination.name}'",
+                destination.path.resolve(),
+                self._owned(destination),
+                nestable=destination.profile == NESTABLE,
+            )
             for destination in config.destinations.values()
         ] + [
-            (f"source '{source.name}'", source.path.resolve())
+            Neighbour(f"source '{source.name}'", source.path.resolve(), source=True)
             for source in config.sources.values()
         ]
         plans: list[DestinationPlan] = []
@@ -183,28 +220,43 @@ class Planner:
             plans.append(self._retire(manifest, configured))
         return tuple(plans), tuple(unknown)
 
+    def _owned(self, destination: DestinationConfig) -> frozenset[Path]:
+        """Return the absolute paths a configured destination's manifest owns."""
+        try:
+            manifest = self._store.recorded(destination.name)
+        except ConfigurationError:
+            return frozenset[Path]()
+        return self._paths(destination.path.resolve(), manifest)
+
+    @staticmethod
+    def _paths(root: Path, manifest: Manifest) -> frozenset[Path]:
+        """Return every path ``manifest`` owns, made absolute against ``root``."""
+        return frozenset(
+            Path(os.path.normpath(root / path))
+            for path in (*manifest.files, *manifest.blocks, *manifest.entries)
+        )
+
     def _retire(
-        self, manifest: Manifest, configured: Sequence[tuple[str, Path]]
+        self, manifest: Manifest, configured: Sequence[Neighbour]
     ) -> DestinationPlan:
         """Plan the destruction of one removed destination's owned output.
 
         A root that overlaps a configured destination (usually a rename) or
         a configured source (an output directory turned into a library) is
-        blocked rather than destroyed.
+        blocked rather than destroyed. Nesting a ``files`` destination allows
+        (decision 0037) is not an overlap while neither destination owns a
+        path inside the other's root.
         """
         root = Path(manifest.root)
         destination = DestinationConfig(manifest.destination, "", root)
         resolved = root.resolve()
-        for label, other in configured:
-            if (
-                resolved == other
-                or resolved.is_relative_to(other)
-                or other.is_relative_to(resolved)
-            ):
+        mine = self._paths(resolved, manifest)
+        for other in configured:
+            if other.clashes(resolved, mine):
                 manifest_path = self._store.path(manifest.destination)
                 reason = (
                     f"removed destination '{manifest.destination}' owns files under"
-                    f" {root}, which configured {label} also uses. If you renamed"
+                    f" {root}, which configured {other.label} also uses. If you renamed"
                     f" the destination, rename {manifest_path} to the new name;"
                     " otherwise delete it to release the files"
                 )
@@ -360,6 +412,7 @@ class Planner:
             return DestinationPlan(destination, errors=(overlap,))
 
         desired = self._render(config, destination, own_routes, items, covers)
+        desired.errors.extend(self._shadowed(desired))
         if desired.errors:
             return DestinationPlan(destination, errors=tuple(desired.errors))
 
@@ -367,6 +420,9 @@ class Planner:
             manifest = self._store.load(destination.name, destination.path)
         except ConfigurationError as err:
             return DestinationPlan(destination, errors=(str(err),))
+        nested = self._nested_writes(config, destination, desired, manifest)
+        if nested:
+            return DestinationPlan(destination, errors=nested)
         outside = self._profiles.get(destination.profile).outside
         diff = DestinationDiff(
             destination.path,
@@ -391,6 +447,81 @@ class Planner:
             outputs=self._outputs(desired),
             requires=tuple(desired.requires),
         )
+
+    @staticmethod
+    def _shadowed(desired: DesiredState) -> list[str]:
+        """Return errors for outputs that collide on disk though their paths differ.
+
+        Two items may write ``acme`` (a file) and ``acme/context.md``: the
+        paths differ, but the first leaves no folder for the second. Paths
+        are compared ignoring letter case, as Windows and macOS do, so
+        ``Acme.md`` and ``acme.md`` collide too.
+        """
+        paths: dict[str, str] = {}
+        errors: list[str] = []
+        for path in sorted({*desired.files, *desired.blocks, *desired.entries}):
+            other = paths.setdefault(path.casefold(), path)
+            if other != path:
+                errors.append(
+                    f"{path}: {desired.origins.get(other, other)} and"
+                    f" {desired.origins.get(path, path)} write paths that differ"
+                    " only in letter case"
+                )
+        for key, path in sorted(paths.items()):
+            for parent in PurePosixPath(key).parents:
+                folder = paths.get(parent.as_posix())
+                if folder is not None:
+                    owner = desired.origins.get(folder, folder)
+                    other = desired.origins.get(path, path)
+                    errors.append(
+                        f"{folder}: {owner} writes a file where {other} needs"
+                        f" a folder for {path}"
+                    )
+                    break
+        return errors
+
+    def _nested_writes(
+        self,
+        config: Config,
+        destination: DestinationConfig,
+        desired: DesiredState,
+        manifest: Manifest,
+    ) -> tuple[str, ...]:
+        """Return errors for paths this destination would touch in a nested one.
+
+        A ``files`` destination may sit inside another destination (decision
+        0037), but the outer one must never write, or still own, a path inside
+        it: two owners of one file would fight over it on every run.
+        """
+        root = destination.path.resolve()
+        inner = sorted(
+            (other.path.resolve(), other.name)
+            for other in config.destinations.values()
+            if other.name != destination.name
+            and other.path.resolve() != root
+            and other.path.resolve().is_relative_to(root)
+        )
+        if not inner:
+            return ()
+        paths = {
+            *desired.files,
+            *desired.blocks,
+            *desired.entries,
+            *manifest.files,
+            *manifest.blocks,
+            *manifest.entries,
+        }
+        errors: list[str] = []
+        for path in sorted(paths):
+            target = Path(os.path.normpath(root / path))
+            for folder, name in inner:
+                if target.is_relative_to(folder) or folder.is_relative_to(target):
+                    errors.append(
+                        f"{path}: lies inside or around destination '{name}'"
+                        f" ({folder}); move that destination or exclude the item here"
+                    )
+                    break
+        return tuple(errors)
 
     def _disabled_paths(
         self,

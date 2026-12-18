@@ -325,3 +325,64 @@ class TestCodexServerOptions:
 
         assert result.unsupported is not None, f"Expected refusal, got {result!r}"
         assert "null" in result.unsupported, f"Got {result.unsupported!r}"
+
+
+class TestCodexHooks:
+    """Hook files become mergeable ``hooks`` entries in Codex's ``hooks.json``."""
+
+    def test_hook_file_becomes_one_entry_per_event(self) -> None:
+        """Emit sorted, mergeable entries keyed by Codex event, matchers kept."""
+        item = Builder.item(
+            Kind.HOOK,
+            frontmatter={
+                "version": 1,
+                "hooks": {
+                    "Stop": [{"bash": "b.sh"}],
+                    "PostToolUse": [{"matcher": "Bash", "bash": "a.sh"}],
+                },
+            },
+        )
+
+        result = CodexProfile().render(item)
+
+        def handler(command: str) -> JsonValue:
+            return {"type": "command", "command": command, "timeout": 30}
+
+        assert result.entries == (
+            EntryOutput(
+                "hooks.json",
+                "hooks",
+                "PostToolUse",
+                [{"matcher": "Bash", "hooks": [handler("a.sh")]}],
+                merge=True,
+            ),
+            EntryOutput(
+                "hooks.json",
+                "hooks",
+                "Stop",
+                [{"hooks": [handler("b.sh")]}],
+                merge=True,
+            ),
+        ), f"Expected two hooks.json entries, got {result!r}"
+
+    @pytest.mark.parametrize(
+        ("header", "reason"),
+        [
+            (
+                {"version": 1, "hooks": {"notification": [{"bash": "a"}]}},
+                "has no hooks Codex can run",
+            ),
+            (
+                {"version": 1, "disableAllHooks": True, "hooks": {}},
+                "sets disableAllHooks",
+            ),
+        ],
+    )
+    def test_unusable_hook_files_are_refused(
+        self, header: Frontmatter, reason: str
+    ) -> None:
+        """Refuse a file with nothing Codex runs, or one that disables all hooks."""
+        result = CodexProfile().render(Builder.item(Kind.HOOK, frontmatter=header))
+
+        assert result.unsupported is not None, f"Expected refusal, got {result!r}"
+        assert reason in result.unsupported, f"Expected {reason!r}, got {result!r}"

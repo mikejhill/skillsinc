@@ -13,7 +13,7 @@ from skillsinc.config import ConfigLoader, RemoteConfig, SourceConfig
 from skillsinc.exceptions import ConfigurationError, SourceError
 from skillsinc.models import Customization, Kind
 from skillsinc.paths import Environment
-from skillsinc.profiles.hooks import ClaudeHooks
+from skillsinc.profiles.hooks import ConvertedHooks
 from skillsinc.profiles.registry import ProfileRegistry
 from skillsinc.remote import RemoteCache
 from skillsinc.secrets import SecretStore
@@ -552,7 +552,7 @@ class TestHooks:
         )
         hooks = item.document.frontmatter["hooks"]
         assert isinstance(hooks, dict)
-        assert ClaudeHooks.convert(hooks).events == {
+        assert ConvertedHooks.convert(hooks).events == {
             "PostToolUse": [
                 {
                     "matcher": "Edit",

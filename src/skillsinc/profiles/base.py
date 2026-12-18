@@ -43,6 +43,10 @@ SERVER_OPTIONS: Final = frozenset(
     {"enabled", "startupTimeoutSec", "toolTimeoutSec", "profiles"}
 )
 SERVER_TIMEOUTS: Final = ("startupTimeoutSec", "toolTimeoutSec")
+FILES_HINT: Final = (
+    "route files items to a destination with the files profile, which copies"
+    " them to its path"
+)
 LOCAL_TYPES: Final = frozenset({"stdio", "local"})
 REMOTE_TYPES: Final = frozenset({"http", "sse"})
 
@@ -193,6 +197,17 @@ class Profile(ABC):
             for asset in item.assets
         )
         return Rendering(files=tuple(files))
+
+    @staticmethod
+    def copy_files(item: Customization, directory: str = "") -> Rendering:
+        """Copy a ``files`` item byte for byte to ``<directory>/<name>``."""
+        prefix = f"{directory}/" if directory else ""
+        return Rendering(
+            files=tuple(
+                FileOutput(f"{prefix}{asset.path}", asset.content, asset.executable)
+                for asset in item.assets
+            )
+        )
 
     @staticmethod
     def copy_file(item: Customization, path: str) -> Rendering:
@@ -409,6 +424,11 @@ class Profile(ABC):
 
     @classmethod
     def refuse_kind(cls, item: Customization, hint: str = "") -> Rendering:
-        """Return the standard refusal for a kind this profile cannot hold."""
+        """Return the standard refusal for a kind this profile cannot hold.
+
+        A ``files`` item always gets the hint to use a files destination.
+        """
+        if item.kind is Kind.FILES and not hint:
+            hint = FILES_HINT
         reason = f"the {cls.name} profile has no location for {item.kind}"
         return Rendering.refuse(f"{reason}; {hint}" if hint else reason)

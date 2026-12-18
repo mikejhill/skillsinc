@@ -15,7 +15,7 @@ class TestProfileRegistry:
     """Profile names resolve deterministically with helpful unknown-name errors."""
 
     def test_builtin_profiles_have_stable_order(self) -> None:
-        """Expose each of the six supported harness profiles in display order."""
+        """Expose each of the seven built-in profiles in display order."""
         result = [profile.name for profile in ProfileRegistry().profiles]
 
         assert result == [
@@ -25,7 +25,8 @@ class TestProfileRegistry:
             "codex",
             "agents",
             "generic",
-        ], f"Expected six built-ins, got {result!r}"
+            "files",
+        ], f"Expected seven built-ins, got {result!r}"
 
     def test_custom_registry_uses_supplied_instance(self) -> None:
         """Explicit registries can limit the available profiles."""
@@ -65,7 +66,7 @@ class TestProfileRegistry:
 
     @pytest.mark.parametrize(
         ("name", "hint"),
-        [("vscode", "copilot or claude destination"), ("codex", ""), ("agents", "")],
+        [("vscode", "copilot or claude destination"), ("agents", "")],
     )
     def test_hooks_are_refused_where_unsupported(self, name: str, hint: str) -> None:
         """Profiles without a hook location refuse hook files."""

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from tests.conftest import Builder
 
-from skillsinc.models import Asset, Frontmatter, Kind
+from skillsinc.models import Asset, Customization, Document, Frontmatter, Kind, Support
 from skillsinc.paths import Environment
 from skillsinc.profiles.base import Profile, expand_braces
-from skillsinc.profiles.shared import AgentsProfile, GenericProfile
+from skillsinc.profiles.registry import ProfileRegistry
+from skillsinc.profiles.shared import AgentsProfile, FilesProfile, GenericProfile
 
 
 class TestAgentsProfile:
@@ -52,7 +55,7 @@ class TestAgentsProfile:
 class TestGenericProfile:
     """Generic copies use authored file names without conversion."""
 
-    @pytest.mark.parametrize("kind", list(Kind))
+    @pytest.mark.parametrize("kind", [kind for kind in Kind if kind is not Kind.FILES])
     def test_copies_each_kind_verbatim(self, kind: Kind) -> None:
         """Preserve bytes and original names for every customization kind."""
         item = Builder.item(kind)
@@ -73,6 +76,79 @@ class TestGenericProfile:
         result = GenericProfile().default_path(environment)
 
         assert result is None, f"Expected no default generic path, got {result}"
+
+
+def files_item() -> Customization:
+    """Return a ``files`` folder item with a nested, executable file."""
+    return Customization(
+        Kind.FILES,
+        "acme",
+        "library",
+        Document({}, "", b""),
+        "acme",
+        (
+            Asset("acme/acme-java.md", b"Java.\n"),
+            Asset("acme/bin/run.sh", b"run", executable=True),
+        ),
+    )
+
+
+class TestFilesProfile:
+    """A files destination places each item at ``<path>/<name>``, byte for byte."""
+
+    def test_copies_files_items_at_their_name(self) -> None:
+        """Keep bytes, nesting, and the executable bit, with no kind folder."""
+        result = FilesProfile().render(files_item())
+
+        assert [
+            (output.path, output.content, output.executable) for output in result.files
+        ] == [
+            ("acme/acme-java.md", b"Java.\n", False),
+            ("acme/bin/run.sh", b"run", True),
+        ], f"Expected the folder at its name, got {result!r}"
+
+    @pytest.mark.parametrize("kind", [kind for kind in Kind if kind is not Kind.FILES])
+    def test_refuses_every_other_kind(self, kind: Kind) -> None:
+        """Only files items belong in a files destination."""
+        result = FilesProfile().render(Builder.item(kind))
+
+        assert result.unsupported == (
+            f"a files destination holds only files items, not {kind}"
+        ), f"Expected refusal, got {result!r}"
+
+    def test_needs_an_explicit_path(self, environment: Environment) -> None:
+        """No default directory exists at the user level or in a project."""
+        profile = FilesProfile()
+
+        assert (
+            profile.default_path(environment),
+            profile.scoped(environment.home).default_path(environment),
+        ) == (None, None), "Expected no default files path"
+
+    def test_generic_copies_files_under_a_kind_folder(self) -> None:
+        """The generic profile keeps the library layout: ``files/<name>``."""
+        result = GenericProfile().render(files_item())
+
+        assert [output.path for output in result.files] == [
+            "files/acme/acme-java.md",
+            "files/acme/bin/run.sh",
+        ], f"Expected the library layout, got {result!r}"
+
+    @pytest.mark.parametrize("name", ["claude", "copilot", "vscode", "codex", "agents"])
+    def test_harness_profiles_refuse_with_a_hint(self, name: str) -> None:
+        """Every harness profile points files items at a files destination."""
+        for project in (None, Path("/repo")):
+            profile = ProfileRegistry().get(name).scoped(project)
+
+            result = profile.render(files_item())
+
+            assert profile.support[Kind.FILES] is Support.UNSUPPORTED, (
+                f"Expected {name} to list files as unsupported"
+            )
+            assert result.unsupported is not None, f"Expected refusal, got {result!r}"
+            assert "files profile" in result.unsupported, (
+                f"Expected the files hint from {name}, got {result!r}"
+            )
 
 
 class TestProfile:

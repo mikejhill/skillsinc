@@ -21,7 +21,7 @@ from skillsinc.models import (
 )
 from skillsinc.paths import Environment
 from skillsinc.profiles.base import Profile
-from skillsinc.profiles.hooks import ClaudeHooks
+from skillsinc.profiles.hooks import ConvertedHooks
 
 CLAUDE_JSON: Final = ".claude.json"
 PROJECT_MCP: Final = "../.mcp.json"
@@ -71,6 +71,7 @@ class ClaudeProfile(Profile):
         Kind.MCP: Support.CONVERTED,
         Kind.HOOK: Support.CONVERTED,
         Kind.RESOURCE: Support.EXACT,
+        Kind.FILES: Support.UNSUPPORTED,
     }
     outside: ClassVar[frozenset[str]] = frozenset({"../.claude.json", PROJECT_MCP})
     project_folder: ClassVar[str] = ".claude"
@@ -92,6 +93,7 @@ class ClaudeProfile(Profile):
             Kind.PROMPT: self._command,
             Kind.RESOURCE: self._resource,
             Kind.HOOK: self._hooks,
+            Kind.FILES: self.refuse_kind,
         }
         return converters[item.kind](item)
 
@@ -219,7 +221,7 @@ class ClaudeProfile(Profile):
         if item.document.frontmatter.get("disableAllHooks") is True:
             return Rendering.refuse("sets disableAllHooks, so none of its hooks run")
         hooks = item.document.frontmatter.get("hooks")
-        converted = ClaudeHooks.convert(hooks if isinstance(hooks, dict) else {})
+        converted = ConvertedHooks.convert(hooks if isinstance(hooks, dict) else {})
         if not converted.events:
             return Rendering.refuse("has no hooks Claude Code can run")
         entries = tuple(

@@ -8,7 +8,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 from fnmatch import fnmatchcase
-from itertools import pairwise
 from pathlib import Path
 from typing import Final, NoReturn
 
@@ -25,6 +24,8 @@ CONFIG_VERSION: Final = 1
 DEFAULT_EXCLUDE: Final = (".*", "INTENT.md", "*.intent.md", "__pycache__", "*.pyc")
 ALL_ITEMS: Final = ("*/*",)
 PLUGINS: Final = "plugins"
+# The one profile whose destination may sit inside another destination
+NESTABLE: Final = "files"
 # Windows device names, unusable as file names with or without an extension
 RESERVED_NAMES: Final = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
@@ -756,7 +757,12 @@ class ConfigLoader:
 
     @staticmethod
     def _check_overlaps(config: Config) -> None:
-        """Destinations may not share or nest directories; ownership would clash."""
+        """Destinations may not share or nest directories; ownership would clash.
+
+        A ``files`` destination may sit inside another destination's directory,
+        such as ``~/.agents/context`` inside ``~/.agents``: the planner blocks
+        the outer destination if it would write inside the inner one.
+        """
         destinations: list[tuple[Path, DestinationConfig]] = []
         for destination in config.destinations.values():
             try:
@@ -769,12 +775,18 @@ class ConfigLoader:
                 raise ConfigurationError(msg) from err
             destinations.append((resolved, destination))
         destinations.sort(key=lambda entry: entry[0])
-        for (first_path, first), (second_path, second) in pairwise(destinations):
-            if second_path == first_path or second_path.is_relative_to(first_path):
+        for index, (first_path, first) in enumerate(destinations):
+            for second_path, second in destinations[index + 1 :]:
+                if not second_path.is_relative_to(first_path):
+                    break
+                if second_path != first_path and second.profile == NESTABLE:
+                    continue
                 msg = (
                     f"destinations '{first.name}' and '{second.name}' overlap"
                     f" ({first.path} and {second.path})"
                 )
+                if second_path != first_path:
+                    msg += "; only a files destination may sit inside another"
                 raise ConfigurationError(msg)
 
     # Internals

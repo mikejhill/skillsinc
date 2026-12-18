@@ -1,0 +1,44 @@
+// A user's SkillSinc configuration for the Acme organization library.
+// Replace "path" with { "github": "acme/agent-library" } to use the shared repository.
+{
+  "version": 1,
+  "sources": {
+    "acme": { "path": "./library" },
+  },
+  "destinations": {
+    "claude": {},
+    "copilot": {},
+    "codex": {},
+    "agents": {},
+    // Context files land at ~/.agents/context/<name>, inside the agents destination
+    "context": { "profile": "files", "path": "~/.agents/context" },
+  },
+  "routes": [
+    {
+      "sources": ["acme"],
+      "destinations": ["claude", "copilot", "codex"],
+      "include": ["instructions/*"],
+    },
+    { "sources": ["acme"], "destinations": ["agents"], "include": ["skills/*"] },
+    // Each harness gets its own hook file. allow_lossy accepts that the hook
+    // speaks each harness's own output protocol (skill-context does).
+    {
+      "sources": ["acme"],
+      "destinations": ["claude"],
+      "include": ["hooks/skill-context-claude"],
+      "allow_lossy": true,
+    },
+    {
+      "sources": ["acme"],
+      "destinations": ["copilot"],
+      "include": ["hooks/skill-context-copilot"],
+    },
+    {
+      "sources": ["acme"],
+      "destinations": ["codex"],
+      "include": ["hooks/skill-context-codex"],
+      "allow_lossy": true,
+    },
+    { "sources": ["acme"], "destinations": ["context"], "include": ["files/*"] },
+  ],
+}

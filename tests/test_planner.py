@@ -15,7 +15,7 @@ from skillsinc.config import Config, DestinationConfig, RouteConfig
 from skillsinc.exceptions import ConfigurationError
 from skillsinc.manifest import Manifest, ManifestStore
 from skillsinc.plan import Plan
-from skillsinc.planner import Planner
+from skillsinc.planner import Neighbour, Planner
 from skillsinc.profiles.copilot import VSCodeProfile
 from skillsinc.profiles.registry import ProfileRegistry
 from skillsinc.sources import SourceReader
@@ -647,3 +647,35 @@ class TestReviewSafety:
             "same Claude Code subagent name 'reviewer'" in error
             for error in result.destinations[0].errors
         ), f"Expected a name conflict, got {result.destinations[0]!r}"
+
+
+class TestRetiredNeighbours:
+    """A retired destination may sit beside a nested files destination."""
+
+    @pytest.mark.parametrize(
+        ("neighbour", "owned", "expected"),
+        [
+            (Neighbour("d", Path("/a")), frozenset[Path](), True),
+            (Neighbour("s", Path("/"), source=True), frozenset[Path](), True),
+            (Neighbour("d", Path("/")), frozenset[Path](), False),
+            (Neighbour("d", Path("/"), frozenset({Path("/a/x")})), frozenset(), True),
+            (Neighbour("f", Path("/a/ctx"), nestable=True), frozenset(), False),
+            (
+                Neighbour("f", Path("/a/ctx"), nestable=True),
+                frozenset({Path("/a/ctx/x")}),
+                True,
+            ),
+            (Neighbour("g", Path("/a/sub")), frozenset[Path](), True),
+            (Neighbour("o", Path("/b")), frozenset[Path](), False),
+        ],
+    )
+    def test_clashes(
+        self,
+        neighbour: Neighbour,
+        owned: frozenset[Path],
+        expected: bool,  # noqa: FBT001
+    ) -> None:
+        """Only shared roots, sources, or ownership across the nesting clash."""
+        assert neighbour.clashes(Path("/a"), owned) is expected, (
+            f"Expected clash={expected} for {neighbour!r} owning {owned!r}"
+        )

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from skillsinc.models import JsonValue
-from skillsinc.profiles.hooks import ClaudeHooks
+from skillsinc.profiles.hooks import CODEX, ConvertedHooks
 
 PAYLOAD = "scripts get Claude's snake_case input, not Copilot's camelCase input, for"
 OUTPUT = (
@@ -12,7 +12,7 @@ OUTPUT = (
 )
 
 
-class TestClaudeHooks:
+class TestConvertedHooks:
     """Each Copilot hook entry becomes one Claude matcher group."""
 
     def test_camel_case_events_map_to_claude_events(self) -> None:
@@ -22,7 +22,7 @@ class TestClaudeHooks:
             "agentStop": [{"command": "stop.sh"}],
         }
 
-        result = ClaudeHooks.convert(hooks)
+        result = ConvertedHooks.convert(hooks)
 
         assert result.events == {
             "SessionStart": [
@@ -43,7 +43,7 @@ class TestClaudeHooks:
             "Stop": [{"matcher": "x", "bash": "stop.sh", "timeout": 9}]
         }
 
-        result = ClaudeHooks.convert(hooks)
+        result = ConvertedHooks.convert(hooks)
 
         assert (result.events, result.losses) == (
             {
@@ -65,7 +65,7 @@ class TestClaudeHooks:
             "PreToolUse": [{"matcher": "Bash", "bash": "guard.sh"}]
         }
 
-        result = ClaudeHooks.convert(hooks)
+        result = ConvertedHooks.convert(hooks)
 
         assert result.losses == [f"{OUTPUT}: PreToolUse"], (
             f"Expected output-protocol loss, got {result.losses!r}"
@@ -89,7 +89,7 @@ class TestClaudeHooks:
             "sessionEnd": "not a list",
         }
 
-        result = ClaudeHooks.convert(hooks)
+        result = ConvertedHooks.convert(hooks)
 
         assert result.events == {
             "PreToolUse": [
@@ -117,7 +117,7 @@ class TestClaudeHooks:
             "Stop": [{"command": "stop.sh", "powershell": "stop.ps1"}]
         }
 
-        result = ClaudeHooks.convert(hooks)
+        result = ConvertedHooks.convert(hooks)
 
         assert result.losses == ["drops hook fields: powershell"], (
             f"Expected powershell loss, got {result.losses!r}"
@@ -129,7 +129,7 @@ class TestClaudeHooks:
             "Stop": [{"exec": "my tool", "args": ["--flag", "a b"]}]
         }
 
-        result = ClaudeHooks.convert(hooks)
+        result = ConvertedHooks.convert(hooks)
 
         handler = result.events["Stop"][0]
         assert handler == {
@@ -141,3 +141,76 @@ class TestClaudeHooks:
                 }
             ]
         }, f"Expected quoted exec command, got {handler!r}"
+
+
+class TestSkillMatchers:
+    """Tool matchers survive conversion, so a hook fires only on skill loads."""
+
+    def test_claude_skill_matcher_and_prompt_expansion_carry(self) -> None:
+        """PostToolUse keeps ``Skill``; UserPromptExpansion is Claude-only and exact."""
+        hooks: dict[str, JsonValue] = {
+            "PostToolUse": [{"matcher": "Skill", "command": "uvx ctx hook"}],
+            "UserPromptExpansion": [{"command": "uvx ctx hook"}],
+        }
+
+        result = ConvertedHooks.convert(hooks)
+
+        handler: JsonValue = {
+            "type": "command",
+            "command": "uvx ctx hook",
+            "timeout": 30,
+        }
+        assert result.events == {
+            "PostToolUse": [{"matcher": "Skill", "hooks": [handler]}],
+            "UserPromptExpansion": [{"hooks": [handler]}],
+        }, f"Expected the matcher kept, got {result.events!r}"
+        assert result.losses == [f"{OUTPUT}: PostToolUse"], (
+            f"Expected only the shared-event output loss, got {result.losses!r}"
+        )
+
+    def test_codex_bash_matcher_and_codex_events(self) -> None:
+        """Codex keeps ``Bash``, maps camelCase events, and drops events it lacks."""
+        hooks: dict[str, JsonValue] = {
+            "PostToolUse": [{"matcher": "Bash", "bash": "hook", "timeoutSec": 5}],
+            "userPromptSubmitted": [{"bash": "hook"}],
+            "PostCompact": [{"bash": "reset"}],
+            "UserPromptExpansion": [{"bash": "hook"}],
+            "notification": [{"bash": "n"}],
+        }
+
+        result = ConvertedHooks.convert(hooks, CODEX)
+
+        def handler(command: str, timeout: int = 30) -> JsonValue:
+            return {"type": "command", "command": command, "timeout": timeout}
+
+        assert result.events == {
+            "PostToolUse": [{"matcher": "Bash", "hooks": [handler("hook", 5)]}],
+            "UserPromptSubmit": [{"hooks": [handler("hook")]}],
+            "PostCompact": [{"hooks": [handler("reset")]}],
+        }, f"Expected Codex groups, got {result.events!r}"
+        messages = CODEX.messages
+        assert result.losses == [
+            f"{messages.missing}: UserPromptExpansion, notification",
+            f"{messages.camel}: userPromptSubmitted",
+            f"{messages.output}: PostToolUse, userPromptSubmitted",
+        ], f"Expected Codex losses, got {result.losses!r}"
+        assert messages.missing == "drops events Codex lacks", (
+            f"Expected the harness named in losses, got {messages!r}"
+        )
+
+    def test_camel_tool_matcher_is_a_loss(self) -> None:
+        """A Copilot ``skill`` matcher is kept but reported for Claude's names."""
+        hooks: dict[str, JsonValue] = {
+            "postToolUse": [{"matcher": "skill", "bash": "hook"}]
+        }
+
+        result = ConvertedHooks.convert(hooks)
+
+        assert result.events["PostToolUse"][0] == {
+            "matcher": "skill",
+            "hooks": [{"type": "command", "command": "hook", "timeout": 30}],
+        }, f"Expected the matcher carried, got {result.events!r}"
+        assert any(
+            loss.startswith("matchers are tested against Claude tool names")
+            for loss in result.losses
+        ), f"Expected a matcher loss, got {result.losses!r}"
