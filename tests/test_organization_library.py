@@ -147,9 +147,111 @@ class TestOrganizationLibrary:
         status, output = sandbox.run("sync")
 
         assert status == 1, f"Expected the outer destination blocked, got {output}"
-        assert "lies inside destination 'inner'" in output, (
+        assert "inside or around destination 'inner'" in output, (
             f"Expected the nested clash reported, got {output}"
         )
         assert (outer / "files/acme/a.md").read_text("utf-8") == "A\n", (
             "Expected the inner destination still synced"
         )
+
+    def test_removing_the_nested_destination_cleans_it_up(
+        self, organization: Sandbox
+    ) -> None:
+        """A retired files destination inside a kept one is destroyed normally."""
+        assert organization.run("sync")[0] == 0, "Expected the first sync"
+        text = organization.config_path.read_text("utf-8")
+        text = text.replace(
+            '"context": { "profile": "files", "path": "~/.agents/context" },', ""
+        ).replace(
+            '{ "sources": ["acme"], "destinations": ["context"],'
+            ' "include": ["files/*"] },',
+            "",
+        )
+        organization.config_path.write_text(text, encoding="utf-8")
+
+        status, output = organization.run("sync")
+
+        home = organization.environment.home
+        assert status == 0, f"Expected a clean sync, got {status}: {output}"
+        assert not (home / ".agents/context/acme-java").exists(), (
+            "Expected the retired destination's files removed"
+        )
+        assert (home / ".agents").is_dir(), "Expected the agents destination kept"
+
+
+class TestFilesLayoutClashes:
+    """Plans refuse layouts that would fail halfway through applying."""
+
+    @staticmethod
+    def configure(sandbox: Sandbox, config: dict[str, object]) -> None:
+        """Write ``config`` as the sandbox configuration."""
+        sandbox.config_path.parent.mkdir(parents=True, exist_ok=True)
+        sandbox.config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    def test_file_and_folder_of_one_name_block_the_destination(
+        self, sandbox: Sandbox, tmp_path: Path
+    ) -> None:
+        """One source's file ``acme`` leaves no folder for another's ``acme/``."""
+        first, second = tmp_path / "first", tmp_path / "second"
+        (first / "files").mkdir(parents=True)
+        (first / "files/acme").write_text("file\n", encoding="utf-8")
+        (second / "files/acme").mkdir(parents=True)
+        (second / "files/acme/context.md").write_text("folder\n", encoding="utf-8")
+        target = sandbox.environment.home / "ctx"
+        self.configure(
+            sandbox,
+            {
+                "version": 1,
+                "sources": {
+                    "first": {"path": first.as_posix()},
+                    "second": {"path": second.as_posix()},
+                },
+                "destinations": {
+                    "ctx": {"profile": "files", "path": target.as_posix()}
+                },
+                "routes": [{"sources": ["first", "second"], "destinations": ["ctx"]}],
+            },
+        )
+
+        status, output = sandbox.run("sync")
+
+        assert status == 1, f"Expected the destination blocked, got {output}"
+        assert "needs a folder" in output, f"Expected the clash named, got {output}"
+        assert not target.exists(), "Expected nothing written"
+
+    def test_outer_file_around_a_nested_destination_blocks_it(
+        self, sandbox: Sandbox
+    ) -> None:
+        """An outer file ``acme`` would stop ``acme/context`` from being created."""
+        (sandbox.library / "files").mkdir()
+        (sandbox.library / "files/acme").write_text("file\n", encoding="utf-8")
+        outer = sandbox.environment.home / "out"
+        self.configure(
+            sandbox,
+            {
+                "version": 1,
+                "sources": {"library": {"path": sandbox.library.as_posix()}},
+                "destinations": {
+                    "outer": {"profile": "files", "path": outer.as_posix()},
+                    "inner": {
+                        "profile": "files",
+                        "path": (outer / "acme/context").as_posix(),
+                    },
+                },
+                "routes": [
+                    {
+                        "sources": ["library"],
+                        "destinations": ["outer"],
+                        "include": ["files/acme"],
+                    }
+                ],
+            },
+        )
+
+        status, output = sandbox.run("sync")
+
+        assert status == 1, f"Expected the outer destination blocked, got {output}"
+        assert "inside or around destination 'inner'" in output, (
+            f"Expected the clash named, got {output}"
+        )
+        assert not (outer / "acme").exists(), "Expected no outer file written"
