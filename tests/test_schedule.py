@@ -830,8 +830,9 @@ class TestHotkit:
         first.install(JOB)
         second.install(JOB)
 
-        assert first.remove() is True, "Expected the entry removed"
-        assert first.remove() is False, "Expected nothing left to remove"
+        removed, again = first.remove(), first.remove()
+
+        assert (removed, again) == (True, False), f"Got {removed}, {again}"
         names = [e["name"] for e in self.schedules(config)]
         assert names == ["SkillSinc sync (PC2)"], f"Got {names}"
 
@@ -839,7 +840,9 @@ class TestHotkit:
         self, environment: Environment
     ) -> None:
         """No config, nothing to remove."""
-        assert self.hotkit(environment).remove() is False, "Expected False"
+        removed = self.hotkit(environment).remove()
+
+        assert removed is False, "Expected False"
 
     @pytest.mark.usefixtures("config")
     def test_status_reads_entry_and_last_run(self, environment: Environment) -> None:
@@ -887,8 +890,11 @@ class TestHotkit:
         """Another machine's entry is not this machine's."""
         self.hotkit(environment, "PC2").install(JOB)
 
-        assert not self.hotkit(environment).status().installed, "Expected not installed"
-        assert not self.hotkit(environment, "PC3").remove(), "Expected nothing removed"
+        status = self.hotkit(environment).status()
+        removed = self.hotkit(environment, "PC3").remove()
+
+        assert not status.installed, "Expected not installed"
+        assert not removed, "Expected nothing removed"
 
 
 class TestHotkitEdges:
@@ -906,13 +912,17 @@ class TestHotkitEdges:
         """A config without `schedules` holds nothing to show or remove."""
         hotkit = TestHotkit.hotkit(environment)
 
-        assert not hotkit.status().installed, "Expected not installed"
-        assert hotkit.remove() is False, "Expected nothing removed"
+        status, removed = hotkit.status(), hotkit.remove()
+
+        assert not status.installed, "Expected not installed"
+        assert removed is False, "Expected nothing removed"
         assert config.read_text(encoding="utf-8") == "{}", "Expected no change"
 
     def test_without_config(self, environment: Environment) -> None:
         """No config: not installed."""
-        assert not TestHotkit.hotkit(environment).status().installed, "Expected no"
+        status = TestHotkit.hotkit(environment).status()
+
+        assert not status.installed, "Expected no"
 
     @pytest.mark.usefixtures("config")
     def test_dry_run_definition_and_disabled_status(
