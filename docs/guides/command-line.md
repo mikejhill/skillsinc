@@ -46,11 +46,11 @@ This reference follows `main`. `--with-guidance` requires 0.3.0 or later; check
 ## Exit codes
 
 | Code | Meaning                                                                                                        |
-| ---- | -------------------------------------------------------------------------------------------------------------- |
-| 0    | Success; for `plan`, nothing is blocked                                                                        |
-| 1    | A source failed, a remote source was served from its cache, a destination was blocked, or an apply step failed |
-| 2    | Usage or configuration error (including another config-level problem)                                          |
-| 130  | Interrupted                                                                                                    |
+| ---: | -------------------------------------------------------------------------------------------------------------- |
+|    0 | Success; for `plan`, nothing is blocked                                                                        |
+|    1 | A source failed, a remote source was served from its cache, a destination was blocked, or an apply step failed |
+|    2 | Usage or configuration error (including another config-level problem)                                          |
+|  130 | Interrupted                                                                                                    |
 
 `status` exits 1 when a local source directory is missing or a remote source's last refresh failed, else 0; it never contacts a remote. `schedule status` exits 0 when a job is registered and 1 when not; `schedule remove` exits 0 either way.
 
