@@ -9,13 +9,14 @@ the current `main` even when a CI-only change leaves its release notes unchanged
 
 1. Pull requests are squash-merged into `main`; the PR title (checked by CI) becomes the commit message.
 2. On every push to `main`, the **Release** workflow, as the owner's release GitHub App, tags a merged release pull request and opens or updates the next one, titled `chore: release X.Y.Z`. It bumps the version in `pyproject.toml`, `uv.lock`, and `.release-please-manifest.json`, and writes the release's `CHANGELOG.md` entry. The App-opened PR starts **CI** and **Security** through its own PR events. Without the App the Release job fails before Release Please runs. With repository variable `RELEASE_AUTO_MERGE` set to `true`, the App arms auto-merge, so the release PR merges once its required checks pass.
-3. The `main` run started by merging the release pull request creates the `vX.Y.Z` tag and its GitHub release. The App's tag push starts a Release run on the tag ([decision 0033](../decisions/0033-tag-triggered-release.md)), which:
+3. The `main` run started by merging the release pull request creates the `vX.Y.Z` tag and its GitHub release as a draft ([decision 0036](../decisions/0036-draft-releases.md)). The App's tag push starts a Release run on the tag ([decision 0033](../decisions/0033-tag-triggered-release.md)), which:
    - checks that the tag is a SemVer version tag on `main` whose manifest names the same version,
    - runs the full CI workflow against the tagged commit,
    - builds the sdist and wheel once, checks their metadata and that their version matches the tag, and smoke-tests the installed wheel,
    - creates build-provenance attestations,
    - attaches the distributions to the GitHub release, keeping any identical file already attached,
-   - publishes to PyPI with trusted publishing (no API tokens; PEP 740 attestations included).
+   - publishes to PyPI with trusted publishing (no API tokens; PEP 740 attestations included),
+   - publishes the draft GitHub release, so a release is public only once its files and PyPI version exist.
 
 The `CHANGELOG.md` date is the day release-please last regenerated the release pull request, which happens only on a push to `main`. A release PR merged days later keeps the older date (0.6.0 is dated 2026-11-12 but was released 2026-11-19), and `CHANGELOG.md` is never edited by hand, so merge release PRs promptly; the GitHub release and PyPI show the real publication date.
 

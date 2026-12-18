@@ -1,7 +1,7 @@
 name: Release
 # A push to main runs Release Please: it tags a merged version PR as the release App
 # and opens the next one. The App's tag push starts the run that tests, builds, attests,
-# and publishes exactly the tagged commit. Dispatch on a v* tag
+# and publishes exactly the tagged commit, then publishes the draft release. Dispatch on a v* tag
 # (`gh workflow run release.yml --ref vX.Y.Z`) to rebuild and publish an existing release.
 'on':
   push:
@@ -29,9 +29,6 @@ jobs:
     with:
       app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       auto-merge: ${{ vars.RELEASE_AUTO_MERGE == 'true' }}
-      # Releases are published at once (no draft), so the draft/tag-run config
-      # checks do not apply yet.
-      tag-run: false
     secrets:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
@@ -159,3 +156,14 @@ jobs:
       uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
       with:
         skip-existing: 'true'
+    # Release Please creates the release as a draft; it goes public only once its
+    # files are attached and PyPI has them.
+    - name: Publish the draft release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        pre=false; [[ "$TAG" == *-* ]] && pre=true
+        if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true ]; then
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease="$pre" --draft=false
+        fi
