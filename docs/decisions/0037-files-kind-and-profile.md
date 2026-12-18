@@ -1,4 +1,4 @@
-# 0036: The `files` kind and the `files` profile
+# 0037: The `files` kind and the `files` profile
 
 This record adds a generic kind for folders and files that SkillSinc copies without understanding, and a profile that places them in any directory. It is for anyone delivering content that no harness reads natively, such as skill context files, templates, or snippets.
 

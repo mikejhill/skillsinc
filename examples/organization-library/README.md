@@ -1,6 +1,6 @@
 # Example organization library
 
-An organization publishes one repository like [`library/`](library) and each user adds it as a SkillSinc source. One sync then delivers everything the [skill-context](https://github.com/mikejhill/skill-context) framework needs, with no framework-specific support in SkillSinc ([decision 0036](../../docs/decisions/0036-files-kind-and-profile.md), [decision 0037](../../docs/decisions/0037-codex-hooks.md)):
+An organization publishes one repository like [`library/`](library) and each user adds it as a SkillSinc source. One sync then delivers everything the [skill-context](https://github.com/mikejhill/skill-context) framework needs, with no framework-specific support in SkillSinc ([decision 0037](../../docs/decisions/0037-files-kind-and-profile.md), [decision 0038](../../docs/decisions/0038-codex-hooks.md)):
 
 | Library path                                    | Delivered to                                                                    |
 | ----------------------------------------------- | ------------------------------------------------------------------------------- |

@@ -244,7 +244,7 @@ class Planner:
         A root that overlaps a configured destination (usually a rename) or
         a configured source (an output directory turned into a library) is
         blocked rather than destroyed. Nesting a ``files`` destination allows
-        (decision 0036) is not an overlap while neither destination owns a
+        (decision 0037) is not an overlap while neither destination owns a
         path inside the other's root.
         """
         root = Path(manifest.root)
@@ -490,7 +490,7 @@ class Planner:
         """Return errors for paths this destination would touch in a nested one.
 
         A ``files`` destination may sit inside another destination (decision
-        0036), but the outer one must never write, or still own, a path inside
+        0037), but the outer one must never write, or still own, a path inside
         it: two owners of one file would fight over it on every run.
         """
         root = destination.path.resolve()

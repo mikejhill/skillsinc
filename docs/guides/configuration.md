@@ -192,7 +192,7 @@ SkillSinc picks the package shape APM would, and reads only that one:
 | `path`    | for `generic`, `files` | the profile's user folder | Directory the harness reads            |
 | `enabled` | no                     | `true`                    | `false` skips the destination entirely |
 
-Destinations may not share or nest directories, with one exception: a `files` destination may sit inside another destination, such as `~/.agents/context` inside `~/.agents` ([decision 0036](../decisions/0036-files-kind-and-profile.md)). If the outer destination would write a path inside it, that destination is blocked and the plan names the path. Profile defaults honour `CLAUDE_CONFIG_DIR`, `COPILOT_HOME`, `CODEX_HOME`, and `APPDATA`.
+Destinations may not share or nest directories, with one exception: a `files` destination may sit inside another destination, such as `~/.agents/context` inside `~/.agents` ([decision 0037](../decisions/0037-files-kind-and-profile.md)). If the outer destination would write a path inside it, that destination is blocked and the plan names the path. Profile defaults honour `CLAUDE_CONFIG_DIR`, `COPILOT_HOME`, `CODEX_HOME`, and `APPDATA`.
 
 ### Deliver folders with the `files` profile
 

@@ -1,6 +1,6 @@
 """The example organization library delivers hooks, instructions, and context files.
 
-It is the end-to-end check for decisions 0036 and 0037: one shared library
+It is the end-to-end check for decisions 0037 and 0038: one shared library
 gives every harness its skill-context hook, the fallback instruction, and
 the organization's context folders under ``~/.agents/context``.
 """

@@ -1,4 +1,4 @@
-# 0037: Codex hooks and current hook events
+# 0038: Codex hooks and current hook events
 
 This record adds hook support to the `codex` profile, refreshes the Claude Code event list, and states how tool matchers are carried. It extends [decision 0006](0006-hooks.md), which refused hooks for Codex until its user hook location was confirmed.
 

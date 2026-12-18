@@ -190,8 +190,8 @@ to retire a destination or remove distributed content deliberately.
 - [Decision: MCP server options and per-profile overrides](https://github.com/mikejhill/skillsinc/blob/main/docs/decisions/0010-mcp-server-options.md)
 - [Decision: remote Git sources](https://github.com/mikejhill/skillsinc/blob/main/docs/decisions/0019-remote-git-sources.md)
 - [Decision: project configurations](https://github.com/mikejhill/skillsinc/blob/main/docs/decisions/0021-project-configurations.md)
-- [Decision: the files kind and profile](https://github.com/mikejhill/skillsinc/blob/main/docs/decisions/0036-files-kind-and-profile.md)
-- [Decision: Codex hooks and current hook events](https://github.com/mikejhill/skillsinc/blob/main/docs/decisions/0037-codex-hooks.md)
+- [Decision: the files kind and profile](https://github.com/mikejhill/skillsinc/blob/main/docs/decisions/0037-files-kind-and-profile.md)
+- [Decision: Codex hooks and current hook events](https://github.com/mikejhill/skillsinc/blob/main/docs/decisions/0038-codex-hooks.md)
 - [Contributing](https://github.com/mikejhill/skillsinc/blob/main/CONTRIBUTING.md) · [Security](https://github.com/mikejhill/skillsinc/blob/main/SECURITY.md) · [Changelog](https://github.com/mikejhill/skillsinc/blob/main/CHANGELOG.md)
 
 ## License

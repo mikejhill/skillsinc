@@ -121,7 +121,7 @@ class CodexProfile(Profile):
         agents = "AGENTS.md" if self.project is None else PROJECT_AGENTS
         return Rendering(blocks=(BlockOutput(agents, body),), losses=tuple(losses))
 
-    # Hooks (decision 0037)
+    # Hooks (decision 0038)
 
     @staticmethod
     def hooks(item: Customization) -> Rendering:

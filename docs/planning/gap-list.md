@@ -35,7 +35,7 @@ ai-feature-sync has no MCP, plugin, or VS Code support, so those gaps come from 
 ## Gaps, highest value first
 
 1. ~~**Codex agents.**~~ Done: agents render into `~/.codex/agents/<name>.toml` with `name`, `description`, and `developer_instructions`, written with `tomlkit`; names are lowercase snake_case as in ai-feature-sync, and `tools`, `model`, and other fields are reported as losses.
-2. ~~**Hooks.**~~ Done for Copilot CLI and Claude Code ([decision 0006](../decisions/0006-hooks.md)) and for Codex in `~/.codex/hooks.json` ([decision 0037](../decisions/0037-codex-hooks.md)).
+2. ~~**Hooks.**~~ Done for Copilot CLI and Claude Code ([decision 0006](../decisions/0006-hooks.md)) and for Codex in `~/.codex/hooks.json` ([decision 0038](../decisions/0038-codex-hooks.md)).
 3. ~~**Resources and Claude imports.**~~ Done: a `resources` kind copied to `~/.copilot/resources` and `~/.claude/resources`, with a managed `@`-import block in `~/.claude/CLAUDE.md` ([decision 0003](../decisions/0003-resources-and-claude-imports.md)).
 4. ~~**Claude Code MCP servers.**~~ Done: `mcpServers` in `~/.claude.json` through files declared beside the root ([decision 0007](../decisions/0007-files-beside-the-root.md)).
 5. ~~**VS Code MCP servers.**~~ Done: `servers` in `Code/User/mcp.json`; comments and trailing commas are kept by in-place JSONC edits ([decision 0007](../decisions/0007-files-beside-the-root.md), [decision 0008](../decisions/0008-jsonc-edits-in-place.md)).

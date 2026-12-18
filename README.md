@@ -199,8 +199,8 @@ to retire a destination or remove distributed content deliberately.
 - [Decision: MCP server options and per-profile overrides](docs/decisions/0010-mcp-server-options.md)
 - [Decision: remote Git sources](docs/decisions/0019-remote-git-sources.md)
 - [Decision: project configurations](docs/decisions/0021-project-configurations.md)
-- [Decision: the files kind and profile](docs/decisions/0036-files-kind-and-profile.md)
-- [Decision: Codex hooks and current hook events](docs/decisions/0037-codex-hooks.md)
+- [Decision: the files kind and profile](docs/decisions/0037-files-kind-and-profile.md)
+- [Decision: Codex hooks and current hook events](docs/decisions/0038-codex-hooks.md)
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ## License
