@@ -39,7 +39,7 @@ This reference follows `main`. `--with-guidance` requires 0.3.0 or later; check
 | `--log-file PATH`          | plan, sync                                                    | Append the report and diagnostics to PATH under a timestamped header instead of printing them; rotates to `PATH.1` past 1 MiB                                                                               |
 | `--interval DURATION`      | schedule install                                              | Time between runs: `5m`, `1h`, `1h30m`, `1d`, or `HH:MM:SS` (default `1h`)                                                                                                                                  |
 | `--dry-run`                | schedule install                                              | Print the scheduler definition without registering it                                                                                                                                                       |
-| `--scheduler NAME`         | schedule                                                      | `task-scheduler`, `launchd`, `systemd`, or `cron` instead of the platform default                                                                                                                           |
+| `--scheduler NAME`         | schedule                                                      | `task-scheduler`, `launchd`, `systemd`, `cron`, or `hotkit` instead of the platform default                                                                                                                           |
 | `--log-level LEVEL`        | all                                                           | `DEBUG`, `INFO`, `WARNING` (default; `tray` defaults to `INFO`, written to `tray.log`), or `ERROR`, on stderr                                                                                               |
 | `--version`                | none                                                          | Print the version                                                                                                                                                                                           |
 
@@ -147,4 +147,4 @@ Every `skillsinc sync` appends one record to `history.jsonl` in its state direct
 
 ## Scheduling
 
-`skillsinc schedule install --interval 5m` registers `sync` with Task Scheduler, launchd, a systemd user timer, or cron, carrying the `XDG_*` and harness-home variables set at install so scheduled runs see the same configuration and manifests. See the [scheduling guide](scheduling.md).
+`skillsinc schedule install --interval 5m` registers `sync` with Task Scheduler, launchd, a systemd user timer, cron, or a Hotkit schedule, carrying the `XDG_*` and harness-home variables set at install so scheduled runs see the same configuration and manifests. See the [scheduling guide](scheduling.md).

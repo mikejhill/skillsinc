@@ -22,7 +22,7 @@ skillsinc schedule remove                  # unregister
 | `--interval DURATION` | install | Time between runs: `5m`, `1h`, `1h30m`, `1d`, or `HH:MM:SS`; 1 minute to 31 days (default `1h`)         |
 | `--config PATH`       | install | Pass this configuration to every run (default: the user configuration; jobs never run inside a project) |
 | `--dry-run`           | install | Print the definition without registering it                                                             |
-| `--scheduler NAME`    | all     | `task-scheduler`, `launchd`, `systemd`, or `cron` instead of the platform default                       |
+| `--scheduler NAME`    | all     | `task-scheduler`, `launchd`, `systemd`, `cron`, or `hotkit` instead of the platform default             |
 
 `install` is idempotent: running it again replaces the definition, for example with a new interval. `remove` exits 0 even if nothing was registered. `status` exits 0 when a job is registered and 1 when not.
 
@@ -32,14 +32,31 @@ skillsinc schedule remove                  # unregister
 | macOS   | launchd                        | `~/Library/LaunchAgents/io.github.mikejhill.skillsinc.plist`       | At login, then every interval                 | `$XDG_STATE_HOME/skillsinc/sync.log`     |
 | Linux   | systemd user timer             | `skillsinc.service`, `skillsinc.timer` in `~/.config/systemd/user` | 1 minute after login, then every interval     | `journalctl --user -u skillsinc.service` |
 | Linux   | cron (no systemd user session) | One crontab line ending in `# skillsinc schedule`                  | Every interval (must divide an hour or a day) | `$XDG_STATE_HOME/skillsinc/sync.log`     |
+| Windows | Hotkit (`--scheduler hotkit`)  | Entry `SkillSinc sync (<COMPUTERNAME>)` in Hotkit's `config.json`  | 30s after Hotkit starts or the PC wakes, then every interval | `$XDG_STATE_HOME\skillsinc\sync.log` |
 
 `$XDG_STATE_HOME` defaults to `~/.local/state` on every platform. The log gets a `--- <time> skillsinc sync` header per run and moves to `sync.log.1` once it passes 1 MiB.
 
 How each scheduler behaves:
 
 - **Windows:** a per-user task that needs no administrator rights. It runs `pythonw.exe -P -m skillsinc sync --log-file …`, so no console window opens, skips a run while the previous one is still going, and stops one after 30 minutes. It runs only while you are logged on. Run it now with `Start-ScheduledTask -TaskName 'SkillSinc sync'`. A task registered by the older `Register-SkillSincTask.ps1` script has the same name, so `install` replaces it.
+- **Hotkit:** see [Hotkit](#hotkit) below.
 - **macOS:** the agent is loaded into your login session with `launchctl bootstrap`. Run it now with `launchctl kickstart "gui/$(id -u)/io.github.mikejhill.skillsinc"`.
 - **Linux (systemd):** user timers run only while you are logged in unless lingering is on (`loginctl enable-linger`). Run it now with `systemctl --user start skillsinc.service`.
+
+### Hotkit
+
+[Hotkit](https://github.com/mikejhill/hotkit) users on Windows can run sync as a Hotkit schedule instead of a Task Scheduler task ([decision 0035](../decisions/0035-hotkit-schedule.md)), so it appears in Hotkit's Schedules window with its next runs and last results:
+
+```powershell
+skillsinc schedule remove                              # drop the Task Scheduler task, if any
+skillsinc schedule install --scheduler hotkit --interval 5m
+skillsinc schedule status --scheduler hotkit
+```
+
+- `install` adds or replaces one entry in the `schedules` array of Hotkit's `config.json` (`HOTKIT_CONFIG_DIR`, else `XDG_CONFIG_HOME\hotkit`, else `~\.config\hotkit`), keeping comments and everything else. Hotkit reloads the file by itself.
+- The entry is named `SkillSinc sync (<COMPUTERNAME>)` and limited to this PC with `machines`, so a config folder shared between PCs gets one entry per PC, and each machine's `install`, `status`, and `remove` touch only its own.
+- It runs `pythonw.exe -P -m skillsinc sync --log-file …` hidden with `run.wait`: every interval (at most 24 days), and 30 seconds after Hotkit starts or the PC wakes. Hotkit skips a trigger while the previous run is still going, and shows a non-zero exit as a failed run. Use *Run Now* in the Schedules window to run it immediately.
+- Runs happen only while Hotkit is running, and see Hotkit's environment, so save variables as user variables, as for Task Scheduler.
 
 ### Environment
 

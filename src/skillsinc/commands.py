@@ -460,8 +460,8 @@ class ScheduleCommand:
         if platform == "win32" and job.variables:
             names = ", ".join(sorted(job.variables))
             out.write(
-                f"Note: tasks read saved user variables only; set {names} with"
-                " setx so scheduled runs see the same values.\n"
+                f"Note: scheduled runs read saved user variables only; set {names}"
+                " with setx so they see the same values.\n"
             )
         if uncarried:
             out.write(f"Warning: {uncarried}\n")
