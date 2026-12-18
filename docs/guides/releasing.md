@@ -59,7 +59,7 @@ Only tag runs build and publish. A tag run's ref and commit are the tag's, so CI
 | --- | --- |
 | Tagged, but CI, the build, or attaching failed for a transient reason | `gh workflow run release.yml --ref vX.Y.Z`. Attached files with the same digest are kept; a rebuild that produces different bytes stops before PyPI |
 | Tagged, and the failure comes from the tagged source | Fix it on `main` with a `fix:` commit and release the next patch version. Rebuilding the same tag rebuilds the same defect |
-| Version PR merged, but no tag | Re-run the latest `main` Release run; the writer tags any merged release PR it finds. If tagging keeps failing, follow [Tag a merged version PR by hand](#tag-a-merged-version-pr-by-hand) |
+| Version PR merged, but no tag | Re-run the latest `main` Release run; the writer tags any merged release PR it finds. A run that failed at startup (`startup_failure`) can't be re-run: fix the cause, then merge any change to `main` as the owner. If tagging keeps failing, follow [Tag a merged version PR by hand](#tag-a-merged-version-pr-by-hand) |
 | Tag created, but no Release run on the tag (`startup_failure`, or none at all) | Fix the cause (for example the Actions policy), then `gh workflow run release.yml --ref vX.Y.Z` |
 | Files attached, PyPI publish failed | Re-run the failed *Publish to PyPI* job, which reuses the run's built files |
 
