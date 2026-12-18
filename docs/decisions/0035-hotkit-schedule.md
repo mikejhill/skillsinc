@@ -22,4 +22,6 @@ This record is for anyone changing the Hotkit scheduler backend, or wondering wh
 
 - Scheduled runs only happen while Hotkit is running. Switching schedulers is two commands: `schedule remove` (Task Scheduler) and `schedule install --scheduler hotkit`.
 - Hotkit starts the job with its own environment, so variables follow the same rule as Task Scheduler: save them as user variables.
+- Hotkit restarts whenever `config.json` changes, so with a shared config folder an install or removal on one PC also restarts Hotkit on the others. A sync already started there keeps running as its own process; only Hotkit's record of that run ends as *Interrupted*.
+- Hotkit expands `%NAME%` in `run.wait` commands, so an interpreter or log path that literally contains `%` is altered; use Task Scheduler on such a machine.
 - The backend depends on Hotkit's schedule format (`every`, `on`, `delay`, `machines`, `run.wait`, `schedules.json` history). A change there needs a matching change here.

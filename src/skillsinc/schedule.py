@@ -746,7 +746,9 @@ class Hotkit:
             ScheduleError: If Hotkit's config does not exist or can't be read.
         """
         try:
-            raw = self._path.read_text(encoding="utf-8")
+            # newline="" keeps CRLF, so edits keep the file's line endings
+            with self._path.open(encoding="utf-8", newline="") as file:
+                raw = file.read()
         except FileNotFoundError as err:
             msg = (
                 f"found no Hotkit config at {self._path}; start Hotkit once, or"
@@ -826,6 +828,8 @@ class Hotkit:
                 (local / "hotkit" / "schedules.json").read_text(encoding="utf-8-sig")
             )
             history = state["history"]
+            if not isinstance(history, dict):
+                raise TypeError  # noqa: TRY301 - handled with the other shapes
             runs = next(
                 runs
                 for name, runs in history.items()

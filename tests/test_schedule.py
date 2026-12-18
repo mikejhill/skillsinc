@@ -954,23 +954,54 @@ class TestHotkitEdges:
     ) -> None:
         """A save that lands while SkillSinc edits wins; install fails instead."""
         hotkit = TestHotkit.hotkit(environment)
-        original = Path.read_text
+        original = hotkit._read
         calls = 0
 
-        def racing(path: Path, *args: object, **kwargs: object) -> str:
+        def racing() -> tuple[str, str]:
             nonlocal calls
-            if path == config:
-                calls += 1
-                if calls == 2:
-                    config.write_text('{"other": 1}', encoding="utf-8")
-            return original(path, *args, **kwargs)  # ty: ignore[invalid-argument-type]
+            calls += 1
+            if calls == 2:
+                config.write_text('{"other": 1}', encoding="utf-8")
+            return original()
 
-        monkeypatch.setattr(Path, "read_text", racing)
+        monkeypatch.setattr(hotkit, "_read", racing)
 
         with pytest.raises(ScheduleError, match="changed while"):
             hotkit.install(JOB)
 
-        assert original(config, encoding="utf-8") == '{"other": 1}', "Expected kept"
+        assert config.read_text(encoding="utf-8") == '{"other": 1}', "Expected kept"
+
+    def test_crlf_line_endings_are_kept(
+        self, environment: Environment, config: Path
+    ) -> None:
+        """A Windows config keeps CRLF after install and remove."""
+        config.write_bytes(b'{\r\n  "a": 1\r\n}\r\n')
+        hotkit = TestHotkit.hotkit(environment)
+
+        hotkit.install(JOB)
+        installed = config.read_bytes()
+        hotkit.remove()
+
+        assert b"\n" not in installed.replace(b"\r\n", b""), f"Got {installed!r}"
+        assert b"\n" not in config.read_bytes().replace(b"\r\n", b""), "Lost CRLF"
+
+    @pytest.mark.parametrize("history", ["null", "[]", '{"SkillSinc sync (PC1)": [1]}'])
+    def test_odd_history_reads_as_no_run(
+        self, environment: Environment, config: Path, history: str
+    ) -> None:
+        """History Hotkit didn't write as expected doesn't break status."""
+        del config
+        hotkit = TestHotkit.hotkit(environment)
+        hotkit.install(JOB)
+        local = environment.home / "AppData" / "Local" / "hotkit"
+        local.mkdir(parents=True)
+        (local / "schedules.json").write_text(
+            f'{{"history": {history}}}', encoding="utf-8"
+        )
+
+        details = dict(hotkit.status().details)
+
+        assert details["Last run"] == "none recorded", f"Got {details}"
 
     def test_invalid_item_is_reported(
         self, environment: Environment, config: Path
