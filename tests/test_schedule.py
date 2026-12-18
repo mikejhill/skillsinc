@@ -1013,6 +1013,27 @@ class TestHotkitEdges:
 
         assert details["Last run"] == "none recorded", f"Got {details}"
 
+    def test_unreadable_config_is_reported(self, environment: Environment) -> None:
+        """A config that can't be read is an error, not an empty config."""
+        Hotkit.config_file(environment).mkdir(parents=True)
+
+        with pytest.raises(ScheduleError, match="cannot read"):
+            TestHotkit.hotkit(environment).install(JOB)
+
+    @pytest.mark.usefixtures("config")
+    def test_unwritable_config_is_reported(
+        self, environment: Environment, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failed write names the config."""
+
+        def refuse(*_args: object, **_kwargs: object) -> None:
+            raise PermissionError("denied")
+
+        monkeypatch.setattr("skillsinc.schedule.write_atomically", refuse)
+
+        with pytest.raises(ScheduleError, match="cannot write"):
+            TestHotkit.hotkit(environment).install(JOB)
+
     def test_invalid_item_is_reported(
         self, environment: Environment, config: Path
     ) -> None:
