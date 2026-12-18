@@ -450,17 +450,27 @@ class Planner:
 
     @staticmethod
     def _shadowed(desired: DesiredState) -> list[str]:
-        """Return errors for outputs whose path is a folder another output needs.
+        """Return errors for outputs that collide on disk though their paths differ.
 
         Two items may write ``acme`` (a file) and ``acme/context.md``: the
-        paths differ, but the first leaves no folder for the second.
+        paths differ, but the first leaves no folder for the second. Paths
+        are compared ignoring letter case, as Windows and macOS do, so
+        ``Acme.md`` and ``acme.md`` collide too.
         """
-        paths = {*desired.files, *desired.blocks, *desired.entries}
+        paths: dict[str, str] = {}
         errors: list[str] = []
-        for path in sorted(paths):
-            for parent in PurePosixPath(path).parents:
-                folder = parent.as_posix()
-                if folder in paths:
+        for path in sorted({*desired.files, *desired.blocks, *desired.entries}):
+            other = paths.setdefault(path.casefold(), path)
+            if other != path:
+                errors.append(
+                    f"{path}: {desired.origins.get(other, other)} and"
+                    f" {desired.origins.get(path, path)} write paths that differ"
+                    " only in letter case"
+                )
+        for key, path in sorted(paths.items()):
+            for parent in PurePosixPath(key).parents:
+                folder = paths.get(parent.as_posix())
+                if folder is not None:
                     owner = desired.origins.get(folder, folder)
                     other = desired.origins.get(path, path)
                     errors.append(

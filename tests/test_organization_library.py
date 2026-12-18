@@ -219,6 +219,49 @@ class TestFilesLayoutClashes:
         assert "needs a folder" in output, f"Expected the clash named, got {output}"
         assert not target.exists(), "Expected nothing written"
 
+    @pytest.mark.parametrize(
+        ("first_file", "second_file", "message"),
+        [
+            ("Acme", "acme/context.md", "needs a folder"),
+            ("Acme.md", "acme.md", "differ only in letter case"),
+        ],
+    )
+    def test_case_only_differences_collide(
+        self,
+        sandbox: Sandbox,
+        tmp_path: Path,
+        first_file: str,
+        second_file: str,
+        message: str,
+    ) -> None:
+        """Paths are compared as case-insensitive file systems see them."""
+        first, second = tmp_path / "first", tmp_path / "second"
+        for root, relative in ((first, first_file), (second, second_file)):
+            path = root / "files" / relative
+            path.parent.mkdir(parents=True)
+            path.write_text("x\n", encoding="utf-8")
+        target = sandbox.environment.home / "ctx"
+        self.configure(
+            sandbox,
+            {
+                "version": 1,
+                "sources": {
+                    "first": {"path": first.as_posix()},
+                    "second": {"path": second.as_posix()},
+                },
+                "destinations": {
+                    "ctx": {"profile": "files", "path": target.as_posix()}
+                },
+                "routes": [{"sources": ["first", "second"], "destinations": ["ctx"]}],
+            },
+        )
+
+        status, output = sandbox.run("sync")
+
+        assert status == 1, f"Expected the destination blocked, got {output}"
+        assert message in output, f"Expected {message!r}, got {output}"
+        assert not target.exists(), "Expected nothing written"
+
     def test_outer_file_around_a_nested_destination_blocks_it(
         self, sandbox: Sandbox
     ) -> None:
