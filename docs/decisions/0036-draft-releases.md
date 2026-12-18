@@ -19,3 +19,5 @@ Release Please published each GitHub release as soon as it tagged it, before the
 
 - A release is public only with its files attached and its version on PyPI.
 - Recovery is unchanged: dispatch the Release workflow on the tag. The publish step skips a release that is already public.
+- If Release Please created the tag but no release, the tag run fails waiting for it; a later `main` push lets Release Please create the draft, then dispatch the Release workflow on the tag.
+- Publishing an older draft after a newer release can make it GitHub's *Latest*; release in order.

@@ -164,6 +164,9 @@ jobs:
         TAG: ${{ github.ref_name }}
       run: |
         pre=false; [[ "$TAG" == *-* ]] && pre=true
-        if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true ]; then
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease="$pre" --draft=false
-        fi
+        draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+        case "$draft" in
+          true) gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease="$pre" --draft=false ;;
+          false) echo "$TAG is already published" ;;
+          *) echo "::error::Could not read the release state of $TAG"; exit 1 ;;
+        esac
