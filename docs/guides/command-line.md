@@ -39,18 +39,18 @@ This reference follows `main`. `--with-guidance` requires 0.3.0 or later; check
 | `--log-file PATH`          | plan, sync                                                    | Append the report and diagnostics to PATH under a timestamped header instead of printing them; rotates to `PATH.1` past 1 MiB                                                                               |
 | `--interval DURATION`      | schedule install                                              | Time between runs: `5m`, `1h`, `1h30m`, `1d`, or `HH:MM:SS` (default `1h`)                                                                                                                                  |
 | `--dry-run`                | schedule install                                              | Print the scheduler definition without registering it                                                                                                                                                       |
-| `--scheduler NAME`         | schedule                                                      | `task-scheduler`, `launchd`, `systemd`, `cron`, or `hotkit` instead of the platform default                                                                                                                           |
+| `--scheduler NAME`         | schedule                                                      | `task-scheduler`, `launchd`, `systemd`, `cron`, or `hotkit` instead of the platform default                                                                                                                 |
 | `--log-level LEVEL`        | all                                                           | `DEBUG`, `INFO`, `WARNING` (default; `tray` defaults to `INFO`, written to `tray.log`), or `ERROR`, on stderr                                                                                               |
 | `--version`                | none                                                          | Print the version                                                                                                                                                                                           |
 
 ## Exit codes
 
 | Code | Meaning                                                                                                        |
-| ---: | -------------------------------------------------------------------------------------------------------------- |
-|    0 | Success; for `plan`, nothing is blocked                                                                        |
-|    1 | A source failed, a remote source was served from its cache, a destination was blocked, or an apply step failed |
-|    2 | Usage or configuration error (including another config-level problem)                                          |
-|  130 | Interrupted                                                                                                    |
+| ---- | -------------------------------------------------------------------------------------------------------------- |
+| 0    | Success; for `plan`, nothing is blocked                                                                        |
+| 1    | A source failed, a remote source was served from its cache, a destination was blocked, or an apply step failed |
+| 2    | Usage or configuration error (including another config-level problem)                                          |
+| 130  | Interrupted                                                                                                    |
 
 `status` exits 1 when a local source directory is missing or a remote source's last refresh failed, else 0; it never contacts a remote. `schedule status` exits 0 when a job is registered and 1 when not; `schedule remove` exits 0 either way.
 

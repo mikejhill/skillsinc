@@ -26,13 +26,13 @@ skillsinc schedule remove                  # unregister
 
 `install` is idempotent: running it again replaces the definition, for example with a new interval. `remove` exits 0 even if nothing was registered. `status` exits 0 when a job is registered and 1 when not.
 
-| OS      | Scheduler (default)            | Definition                                                         | Runs                                          | Log                                      |
-| ------- | ------------------------------ | ------------------------------------------------------------------ | --------------------------------------------- | ---------------------------------------- |
-| Windows | Task Scheduler                 | Task `SkillSinc sync`                                              | At logon, then every interval                 | `$XDG_STATE_HOME\skillsinc\sync.log`     |
-| macOS   | launchd                        | `~/Library/LaunchAgents/io.github.mikejhill.skillsinc.plist`       | At login, then every interval                 | `$XDG_STATE_HOME/skillsinc/sync.log`     |
-| Linux   | systemd user timer             | `skillsinc.service`, `skillsinc.timer` in `~/.config/systemd/user` | 1 minute after login, then every interval     | `journalctl --user -u skillsinc.service` |
-| Linux   | cron (no systemd user session) | One crontab line ending in `# skillsinc schedule`                  | Every interval (must divide an hour or a day) | `$XDG_STATE_HOME/skillsinc/sync.log`     |
-| Windows | Hotkit (`--scheduler hotkit`)  | Entry `SkillSinc sync (<COMPUTERNAME>)` in Hotkit's `config.json`  | 30s after Hotkit starts or the PC wakes, then every interval | `$XDG_STATE_HOME\skillsinc\sync.log` |
+| OS      | Scheduler (default)            | Definition                                                         | Runs                                                         | Log                                      |
+| ------- | ------------------------------ | ------------------------------------------------------------------ | ------------------------------------------------------------ | ---------------------------------------- |
+| Windows | Task Scheduler                 | Task `SkillSinc sync`                                              | At logon, then every interval                                | `$XDG_STATE_HOME\skillsinc\sync.log`     |
+| macOS   | launchd                        | `~/Library/LaunchAgents/io.github.mikejhill.skillsinc.plist`       | At login, then every interval                                | `$XDG_STATE_HOME/skillsinc/sync.log`     |
+| Linux   | systemd user timer             | `skillsinc.service`, `skillsinc.timer` in `~/.config/systemd/user` | 1 minute after login, then every interval                    | `journalctl --user -u skillsinc.service` |
+| Linux   | cron (no systemd user session) | One crontab line ending in `# skillsinc schedule`                  | Every interval (must divide an hour or a day)                | `$XDG_STATE_HOME/skillsinc/sync.log`     |
+| Windows | Hotkit (`--scheduler hotkit`)  | Entry `SkillSinc sync (<COMPUTERNAME>)` in Hotkit's `config.json`  | 30s after Hotkit starts or the PC wakes, then every interval | `$XDG_STATE_HOME\skillsinc\sync.log`     |
 
 `$XDG_STATE_HOME` defaults to `~/.local/state` on every platform. The log gets a `--- <time> skillsinc sync` header per run and moves to `sync.log.1` once it passes 1 MiB.
 
