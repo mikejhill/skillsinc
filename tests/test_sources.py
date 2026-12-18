@@ -427,6 +427,21 @@ class TestFilesItems:
         if os.name != "nt":
             assert items[1].assets[0].executable, "Expected the executable bit kept"
 
+    def test_dangling_link_is_ignored(self, tmp_path: Path) -> None:
+        """An entry that is neither a folder nor a file is not an item."""
+        (tmp_path / "files").mkdir()
+        (tmp_path / "files/kept.md").write_text("Kept.\n", encoding="utf-8")
+        try:
+            (tmp_path / "files/gone").symlink_to(tmp_path / "missing")
+        except OSError as err:
+            pytest.skip(f"Platform cannot create symlinks: {err}")
+
+        items = SourceReader().read(Builder.source(tmp_path))
+
+        assert [item.selector for item in items] == ["files/kept.md"], (
+            f"Expected only the real file, got {items!r}"
+        )
+
     def test_empty_folder_is_refused(self, tmp_path: Path) -> None:
         """A folder holding only excluded files has nothing to copy."""
         (tmp_path / "files/empty").mkdir(parents=True)

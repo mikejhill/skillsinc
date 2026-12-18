@@ -188,14 +188,15 @@ class TestSkillMatchers:
             "UserPromptSubmit": [{"hooks": [handler("hook")]}],
             "PostCompact": [{"hooks": [handler("reset")]}],
         }, f"Expected Codex groups, got {result.events!r}"
+        messages = CODEX.messages
         assert result.losses == [
-            "drops events Codex lacks: UserPromptExpansion, notification",
-            "scripts get Codex's snake_case input, not Copilot's camelCase input,"
-            " for: userPromptSubmitted",
-            "Codex reads hook output JSON differently (for example,"
-            " permissionDecision belongs inside hookSpecificOutput), for:"
-            " PostToolUse, userPromptSubmitted",
+            f"{messages.missing}: UserPromptExpansion, notification",
+            f"{messages.camel}: userPromptSubmitted",
+            f"{messages.output}: PostToolUse, userPromptSubmitted",
         ], f"Expected Codex losses, got {result.losses!r}"
+        assert messages.missing == "drops events Codex lacks", (
+            f"Expected the harness named in losses, got {messages!r}"
+        )
 
     def test_camel_tool_matcher_is_a_loss(self) -> None:
         """A Copilot ``skill`` matcher is kept but reported for Claude's names."""
