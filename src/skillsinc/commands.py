@@ -394,6 +394,11 @@ class HarnessesCommand:
         return 0
 
 
+def _flag(settings: ScheduleSettings) -> str:
+    """Return the ``--scheduler`` option that names the chosen scheduler, if given."""
+    return "" if settings.scheduler is None else f" --scheduler {settings.scheduler}"
+
+
 class ScheduleCommand:
     """Register, remove, or inspect the scheduled ``sync``."""
 
@@ -428,7 +433,9 @@ class ScheduleCommand:
         for label, value in status.details:
             out.write(f"{label}: {value}\n")
         if not status.installed:
-            out.write("Register it with `skillsinc schedule install`.\n")
+            out.write(
+                f"Register it with `skillsinc schedule install{_flag(settings)}`.\n"
+            )
         return 0 if status.installed else 1
 
     def _install(self, chosen: Backend, settings: ScheduleSettings, out: TextIO) -> int:
@@ -466,8 +473,8 @@ class ScheduleCommand:
         if uncarried:
             out.write(f"Warning: {uncarried}\n")
         out.write(
-            "Check it with `skillsinc schedule status`;"
-            " remove it with `skillsinc schedule remove`.\n"
+            f"Check it with `skillsinc schedule status{_flag(settings)}`;"
+            f" remove it with `skillsinc schedule remove{_flag(settings)}`.\n"
         )
         return 0
 

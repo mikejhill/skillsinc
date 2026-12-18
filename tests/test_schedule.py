@@ -1220,6 +1220,9 @@ class TestScheduleCommand:
 
         assert (status, runner.calls) == (0, []), f"Got {status}, {runner.calls}"
         assert "Registered Hotkit schedule" in out.getvalue(), out.getvalue()
+        assert "`skillsinc schedule remove --scheduler hotkit`" in out.getvalue(), (
+            f"Expected hints that name the scheduler: {out.getvalue()}"
+        )
         assert "--log-file" in config.read_text(encoding="utf-8"), "Expected a log"
 
     def test_dry_run_registers_nothing(self, environment: Environment) -> None:
