@@ -137,12 +137,55 @@ class Jsonc:
         return ObjectSpan(opening, index, tuple(members))
 
     @staticmethod
+    def array_at(bare: str, start: int) -> ObjectSpan:
+        """Return the array whose ``[`` is the first character from ``start``.
+
+        Its items are members with an empty key whose ``start`` is the item's
+        own start, so ``replace`` and ``delete`` edit items as they do members.
+
+        Raises:
+            ValueError: If no well-formed array starts there.
+        """
+        index = Jsonc._skip(bare, start)
+        if index >= len(bare) or bare[index] != "[":
+            msg = "expected an array"
+            raise ValueError(msg)
+        opening = index
+        items: list[Member] = []
+        index = Jsonc._skip(bare, index + 1)
+        while index < len(bare) and bare[index] != "]":
+            value_end = Jsonc._value_end(bare, index)
+            after = Jsonc._skip(bare, value_end)
+            comma = after if after < len(bare) and bare[after] == "," else None
+            items.append(Member("", index, index, value_end, comma))
+            if comma is None and after < len(bare) and bare[after] != "]":
+                msg = f"expected ',' or ']' at offset {after}"
+                raise ValueError(msg)
+            index = Jsonc._skip(bare, after + 1) if comma is not None else after
+        if index >= len(bare):
+            msg = "unterminated array"
+            raise ValueError(msg)
+        return ObjectSpan(opening, index, tuple(items))
+
+    @staticmethod
+    def append(text: str, span: ObjectSpan, value: JsonValue) -> str:
+        """Return ``text`` with ``value`` added as the last item of array ``span``."""
+        return Jsonc._add(text, span, [(None, value)])
+
+    @staticmethod
     def insert(text: str, span: ObjectSpan, members: Mapping[str, JsonValue]) -> str:
         """Return ``text`` with ``members`` added, in order, at the end of ``span``.
 
         They go after the last thing inside the braces (a comment included),
         indented like their siblings, exactly as adding them one at a time would.
         """
+        return Jsonc._add(text, span, list(members.items()))
+
+    @staticmethod
+    def _add(
+        text: str, span: ObjectSpan, entries: Sequence[tuple[str | None, JsonValue]]
+    ) -> str:
+        """Add members (keyed) or array items (key None) at the end of ``span``."""
         newline = Jsonc.newline(text)
         outer = Jsonc.indent(text, span.open, whole_line=True)
         step = Jsonc.step(text, span)
@@ -150,12 +193,11 @@ class Jsonc:
         if span.members:
             inner = Jsonc.indent(text, span.members[-1].start) or inner
         added = []
-        for key, value in members.items():
+        for key, value in entries:
             rendered = json.dumps(value, indent=step, ensure_ascii=False)
             rendered = rendered.replace("\n", newline + inner)
-            added.append(
-                f"{newline}{inner}{json.dumps(key, ensure_ascii=False)}: {rendered}"
-            )
+            label = "" if key is None else f"{json.dumps(key, ensure_ascii=False)}: "
+            added.append(f"{newline}{inner}{label}{rendered}")
         trailing = bool(span.members) and span.members[-1].comma is not None
         # The file uses trailing commas, so every new member gets one too
         entry = "".join(f"{one}," for one in added) if trailing else ",".join(added)

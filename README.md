@@ -92,7 +92,7 @@ on `main` can describe unreleased features; consult the matching
     skillsinc sync
     ```
 
-4. Optionally keep destinations in sync on a schedule (Task Scheduler on Windows, launchd on macOS, a systemd user timer or cron on Linux). Manual `skillsinc sync` remains supported:
+4. Optionally keep destinations in sync on a schedule (Task Scheduler or a Hotkit schedule on Windows, launchd on macOS, a systemd user timer or cron on Linux). Manual `skillsinc sync` remains supported:
 
     ```bash
     skillsinc schedule install --interval 5m

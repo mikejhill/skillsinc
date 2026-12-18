@@ -48,7 +48,7 @@ graph LR
 | `report`                      | Text and versioned JSON output                                         |
 | `schema`                      | The bundled editor schema and the `$schema` insertion                  |
 | `upgrades`                    | Plan and apply one-time config upgrades and the local schema copy      |
-| `schedule`                    | Register `sync` with Task Scheduler, launchd, systemd, or cron         |
+| `schedule`                    | Register `sync` with Task Scheduler, launchd, systemd, cron, or Hotkit |
 | `process`                     | Flags that keep child processes from opening Windows console windows   |
 | `tray/*`                      | The optional Qt tray: schedule, menu, history windows, sync processes  |
 | `cli`, `commands`, `__main__` | Argument parsing, command handlers, exit codes                         |

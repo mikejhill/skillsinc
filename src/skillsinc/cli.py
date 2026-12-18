@@ -386,7 +386,8 @@ class CommandLine:
             "--scheduler",
             choices=[scheduler.value for scheduler in Scheduler],
             help="scheduler to use (default: Task Scheduler on Windows, launchd on"
-            " macOS, a systemd user timer on Linux, else cron)",
+            " macOS, a systemd user timer on Linux, else cron; hotkit adds a"
+            " schedule to Hotkit's config.json)",
         )
         actions = schedule.add_subparsers(
             dest="action", required=True, metavar="ACTION"

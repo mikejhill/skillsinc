@@ -498,6 +498,53 @@ class TestJsonc:
 
         assert result == expected, f"Got {result!r}"
 
+    @pytest.mark.parametrize("bare", ["", "{}", "[1 2]", "[1,", "[1", '["a]'])
+    def test_malformed_arrays_are_refused(self, bare: str) -> None:
+        """No item positions are reported for malformed text."""
+        with pytest.raises(ValueError, match=r"expected|unterminated"):
+            Jsonc.array_at(bare, 0)
+
+    def test_array_items_record_values_and_commas(self) -> None:
+        """Offsets point at each item and its separating comma."""
+        span = Jsonc.array_at('[1, {"b": [2]}, "x",]', 0)
+
+        assert [(m.value_start, m.value_end, m.comma) for m in span.members] == [
+            (1, 2, 2),
+            (4, 14, 14),
+            (16, 19, 19),
+        ], f"Got {span!r}"
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("[]", "[\n  3\n]"),
+            ("[\n  1,\n  2\n]", "[\n  1,\n  2,\n  3\n]"),
+            ("[\n    1, // one\n]", "[\n    1, // one\n    3,\n]"),
+            ("[\r\n  1\r\n]", "[\r\n  1,\r\n  3\r\n]"),
+        ],
+    )
+    def test_append_matches_siblings(self, text: str, expected: str) -> None:
+        """Appending keeps comments, indentation, line endings, and comma style."""
+        span = Jsonc.array_at(Jsonc.blank_comments(text), 0)
+
+        result = Jsonc.append(text, span, 3)
+
+        assert result == expected, f"Got {result!r}"
+
+    def test_array_items_are_replaced_and_deleted_in_place(self) -> None:
+        """An item is edited like a member, keeping its neighbours' comments."""
+        text = "[\n  1, // one\n  2, // two\n  3\n]"
+        span = Jsonc.array_at(Jsonc.blank_comments(text), 0)
+
+        replaced = Jsonc.replace(text, span, {span.members[1]: {"a": 1}})
+        deleted = Jsonc.delete(text, span, span.members[1])
+
+        assert replaced == '[\n  1, // one\n  {\n    "a": 1\n  }, // two\n  3\n]', (
+            f"Got {replaced!r}"
+        )
+        # A comment after the item may describe the next one, so it stays
+        assert deleted == "[\n  1, // one\n  // two\n  3\n]", f"Got {deleted!r}"
+
     def test_comments_are_blanked_without_moving_text(self) -> None:
         """Comment characters become spaces; newlines and strings stay put."""
         text = '{"a\\"b": 1 /* x\ny */ // z\n}'

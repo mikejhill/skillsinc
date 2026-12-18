@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import plistlib
 import shlex
 import subprocess
@@ -19,10 +20,12 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from skillsinc.commands import ScheduleCommand
+from skillsinc.jsonc import Jsonc
 from skillsinc.paths import Environment
 from skillsinc.schedule import (
     Completed,
     Cron,
+    Hotkit,
     Job,
     Launchd,
     Runner,
@@ -665,6 +668,382 @@ class TestCron:
         assert status.installed is False, f"Expected no line, got {status}"
 
 
+class TestHotkit:
+    """Hotkit keeps one entry per machine in its config's ``schedules`` array."""
+
+    CONFIG = (
+        "{\n"
+        '  "$schema": "./config.schema.json",\n'
+        "  // my bindings\n"
+        '  "bindings": [\n'
+        '    { "keys": "^a", "action": "run", "args": ["x"] }, // keep\n'
+        "  ],\n"
+        "}\n"
+    )
+
+    @staticmethod
+    def hotkit(environment: Environment, machine: str = "PC1") -> Hotkit:
+        """Return the backend for a Windows machine named ``machine``."""
+        variables = {**environment.variables, "COMPUTERNAME": machine}
+        return Hotkit(replace(environment, variables=variables, platform="win32"))
+
+    @staticmethod
+    def schedules(path: Path) -> list[dict[str, object]]:
+        """Return the parsed ``schedules`` array of ``path``."""
+        bare = Jsonc.blank_trailing_commas(
+            Jsonc.blank_comments(path.read_text(encoding="utf-8"))
+        )
+        value: object = json.loads(bare).get("schedules", [])
+        assert isinstance(value, list), f"Expected an array, got {value!r}"
+        return [entry for entry in value if isinstance(entry, dict)]
+
+    @pytest.fixture
+    def config(self, environment: Environment) -> Path:
+        """Write a Hotkit config with comments and trailing commas."""
+        path = environment.config_home / "hotkit" / "config.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(self.CONFIG, encoding="utf-8")
+        return path
+
+    def test_config_folder_follows_hotkit(self, environment: Environment) -> None:
+        """HOTKIT_CONFIG_DIR wins, then XDG_CONFIG_HOME, then ~/.config."""
+        custom = environment.home / "hk"
+        variables = {**environment.variables, "HOTKIT_CONFIG_DIR": str(custom)}
+        bare = replace(environment, variables={})
+
+        assert Hotkit.config_file(replace(environment, variables=variables)) == (
+            custom / "config.json"
+        ), "Expected HOTKIT_CONFIG_DIR"
+        assert Hotkit.config_file(environment) == (
+            environment.config_home / "hotkit" / "config.json"
+        ), "Expected XDG_CONFIG_HOME"
+        assert Hotkit.config_file(bare) == (
+            environment.home / ".config" / "hotkit" / "config.json"
+        ), "Expected ~/.config"
+
+    def test_entry_runs_hidden_and_waits(self, environment: Environment) -> None:
+        """The entry runs the job hidden with run.wait, on this machine only."""
+        job = replace(JOB, argv=("C:\\Py Dir\\pythonw.exe", "-P", "-m", "skillsinc"))
+
+        entry = self.hotkit(environment).entry(job)
+
+        assert entry["name"] == "SkillSinc sync (PC1)", f"Got {entry}"
+        assert entry["machines"] == ["PC1"], f"Got {entry}"
+        assert entry["every"] == "5m", f"Got {entry}"
+        assert entry["on"] == ["startup", "resume"], f"Got {entry}"
+        assert entry["action"] == "run.wait", f"Got {entry}"
+        assert entry["args"] == [
+            '"C:\\Py Dir\\pythonw.exe" -P -m skillsinc',
+            "Hide",
+        ], f"Got {entry}"
+
+    def test_interval_beyond_hotkit_limit_is_refused(
+        self, environment: Environment
+    ) -> None:
+        """Hotkit's `every` stops at 24 days."""
+        with pytest.raises(ScheduleError, match="at most 24d"):
+            self.hotkit(environment).entry(replace(JOB, interval=timedelta(days=25)))
+
+    def test_install_keeps_comments_and_replaces_its_own_entry(
+        self, environment: Environment, config: Path
+    ) -> None:
+        """Install adds the array once, then replaces only this machine's entry."""
+        first, second = self.hotkit(environment), self.hotkit(environment, "PC2")
+
+        first.install(JOB)
+        second.install(JOB)
+        first.install(replace(JOB, interval=timedelta(minutes=10)))
+
+        text = config.read_text(encoding="utf-8")
+        assert text.startswith(self.CONFIG.rstrip("}\n")), f"Lost text: {text}"
+        assert "// keep" in text, f"Expected comments kept: {text}"
+        got = [(e["name"], e["every"]) for e in self.schedules(config)]
+        assert got == [
+            ("SkillSinc sync (PC1)", "10m"),
+            ("SkillSinc sync (PC2)", "5m"),
+        ], f"Got {got}"
+
+    def test_install_appends_to_existing_schedules(
+        self, environment: Environment, config: Path
+    ) -> None:
+        """Other schedules and their comments stay."""
+        config.write_text(
+            '{\n  "schedules": [\n    // mine\n    {"name": "night", "every": "1h",'
+            ' "action": "x"},\n  ],\n}\n',
+            encoding="utf-8",
+        )
+
+        self.hotkit(environment).install(JOB)
+
+        text = config.read_text(encoding="utf-8")
+        assert "// mine" in text, f"Expected the comment kept: {text}"
+        names = [e["name"] for e in self.schedules(config)]
+        assert names == ["night", "SkillSinc sync (PC1)"], f"Got {names}"
+
+    def test_install_matches_names_ignoring_case(
+        self, environment: Environment, config: Path
+    ) -> None:
+        """Hotkit names are case-insensitive, so a renamed-case entry is replaced."""
+        config.write_text(
+            '{"schedules": [{"name": "skillsinc SYNC (pc1)", "every": "1h"}]}',
+            encoding="utf-8",
+        )
+
+        self.hotkit(environment).install(JOB)
+
+        assert len(self.schedules(config)) == 1, config.read_text(encoding="utf-8")
+
+    def test_install_keeps_a_byte_order_mark(
+        self, environment: Environment, config: Path
+    ) -> None:
+        """A config saved with a BOM keeps it."""
+        config.write_text("\ufeff{}", encoding="utf-8")
+
+        self.hotkit(environment).install(JOB)
+
+        assert config.read_text(encoding="utf-8").startswith("\ufeff{"), "Lost BOM"
+
+    def test_install_without_config_is_refused(self, environment: Environment) -> None:
+        """No config means Hotkit is not set up here."""
+        with pytest.raises(ScheduleError, match="HOTKIT_CONFIG_DIR"):
+            self.hotkit(environment).install(JOB)
+
+    @pytest.mark.parametrize(
+        "text", ['{"schedules": false}', "[]", '{"schedules": [1 2]}']
+    )
+    def test_install_refuses_unexpected_shapes(
+        self, environment: Environment, config: Path, text: str
+    ) -> None:
+        """A config SkillSinc can't edit safely is left alone."""
+        config.write_text(text, encoding="utf-8")
+
+        with pytest.raises(ScheduleError):
+            self.hotkit(environment).install(JOB)
+
+        assert config.read_text(encoding="utf-8") == text, "Expected no change"
+
+    def test_remove_deletes_only_its_own_entry(
+        self, environment: Environment, config: Path
+    ) -> None:
+        """Remove leaves other machines' entries; a second remove finds nothing."""
+        first, second = self.hotkit(environment), self.hotkit(environment, "PC2")
+        first.install(JOB)
+        second.install(JOB)
+
+        removed, again = first.remove(), first.remove()
+
+        assert (removed, again) == (True, False), f"Got {removed}, {again}"
+        names = [e["name"] for e in self.schedules(config)]
+        assert names == ["SkillSinc sync (PC2)"], f"Got {names}"
+
+    def test_remove_without_config_finds_nothing(
+        self, environment: Environment
+    ) -> None:
+        """No config, nothing to remove."""
+        removed = self.hotkit(environment).remove()
+
+        assert removed is False, "Expected False"
+
+    @pytest.mark.usefixtures("config")
+    def test_status_reads_entry_and_last_run(self, environment: Environment) -> None:
+        """Status shows the interval, command, and Hotkit's newest run."""
+        hotkit = self.hotkit(environment)
+        hotkit.install(JOB)
+        local = environment.home / "AppData" / "Local" / "hotkit"
+        local.mkdir(parents=True)
+        (local / "schedules.json").write_text(
+            json.dumps(
+                {
+                    "paused": [],
+                    "history": {
+                        "SkillSinc sync (PC1)": [
+                            {"start": "20261201080000", "result": "failed"},
+                            {"start": "20261218093000", "result": "ok"},
+                        ]
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        status = hotkit.status()
+
+        details = dict(status.details)
+        assert status.installed, "Expected installed"
+        assert details["Every"] == "5m", f"Got {details}"
+        assert details["Runs"].startswith("/opt/py/bin/python -P"), f"Got {details}"
+        assert details["Last run"] == "2026-12-18T09:30:00", f"Got {details}"
+        assert details["Last result"] == "ok", f"Got {details}"
+
+    @pytest.mark.usefixtures("config")
+    def test_status_without_history(self, environment: Environment) -> None:
+        """An entry Hotkit has not run yet says so."""
+        hotkit = self.hotkit(environment)
+        hotkit.install(JOB)
+
+        details = dict(hotkit.status().details)
+
+        assert details["Last run"] == "none recorded", f"Got {details}"
+
+    @pytest.mark.usefixtures("config")
+    def test_status_not_installed(self, environment: Environment) -> None:
+        """Another machine's entry is not this machine's."""
+        self.hotkit(environment, "PC2").install(JOB)
+
+        status = self.hotkit(environment).status()
+        removed = self.hotkit(environment, "PC3").remove()
+
+        assert not status.installed, "Expected not installed"
+        assert not removed, "Expected nothing removed"
+
+
+class TestHotkitEdges:
+    """Hotkit's backend handles configs without its entry and edits that race."""
+
+    @pytest.fixture
+    def config(self, environment: Environment) -> Path:
+        """Return the path of an empty Hotkit config."""
+        path = Hotkit.config_file(environment)
+        path.parent.mkdir(parents=True)
+        path.write_text("{}", encoding="utf-8")
+        return path
+
+    def test_without_schedules(self, environment: Environment, config: Path) -> None:
+        """A config without `schedules` holds nothing to show or remove."""
+        hotkit = TestHotkit.hotkit(environment)
+
+        status, removed = hotkit.status(), hotkit.remove()
+
+        assert not status.installed, "Expected not installed"
+        assert removed is False, "Expected nothing removed"
+        assert config.read_text(encoding="utf-8") == "{}", "Expected no change"
+
+    def test_without_config(self, environment: Environment) -> None:
+        """No config: not installed."""
+        status = TestHotkit.hotkit(environment).status()
+
+        assert not status.installed, "Expected no"
+
+    @pytest.mark.usefixtures("config")
+    def test_dry_run_definition_and_disabled_status(
+        self, environment: Environment
+    ) -> None:
+        """The definition is the entry; a disabled entry says so in status."""
+        hotkit = TestHotkit.hotkit(environment)
+        entry = json.loads(hotkit.definition(JOB))
+        hotkit.install(JOB)
+        path = Hotkit.config_file(environment)
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                '"every"', '"enabled": false, "every"'
+            ),
+            encoding="utf-8",
+        )
+
+        details = dict(hotkit.status().details)
+
+        assert entry["name"] == "SkillSinc sync (PC1)", f"Got {entry}"
+        assert details["Enabled"] == "no", f"Got {details}"
+
+    def test_unchanged_install_writes_nothing(
+        self, environment: Environment, config: Path
+    ) -> None:
+        """Installing the same job twice leaves the file as it was."""
+        hotkit = TestHotkit.hotkit(environment)
+        hotkit.install(JOB)
+        before = config.stat().st_mtime_ns
+        text = config.read_text(encoding="utf-8")
+
+        hotkit.install(JOB)
+
+        assert config.read_text(encoding="utf-8") == text, "Expected no change"
+        assert config.stat().st_mtime_ns == before, "Expected no write"
+
+    def test_concurrent_edit_is_not_overwritten(
+        self, environment: Environment, config: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A save that lands while SkillSinc edits wins; install fails instead."""
+        hotkit = TestHotkit.hotkit(environment)
+        original = hotkit._read
+        calls = 0
+
+        def racing() -> tuple[str, str]:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                config.write_text('{"other": 1}', encoding="utf-8")
+            return original()
+
+        monkeypatch.setattr(hotkit, "_read", racing)
+
+        with pytest.raises(ScheduleError, match="changed while"):
+            hotkit.install(JOB)
+
+        assert config.read_text(encoding="utf-8") == '{"other": 1}', "Expected kept"
+
+    def test_crlf_line_endings_are_kept(
+        self, environment: Environment, config: Path
+    ) -> None:
+        """A Windows config keeps CRLF after install and remove."""
+        config.write_bytes(b'{\r\n  "a": 1\r\n}\r\n')
+        hotkit = TestHotkit.hotkit(environment)
+
+        hotkit.install(JOB)
+        installed = config.read_bytes()
+        hotkit.remove()
+
+        assert b"\n" not in installed.replace(b"\r\n", b""), f"Got {installed!r}"
+        assert b"\n" not in config.read_bytes().replace(b"\r\n", b""), "Lost CRLF"
+
+    @pytest.mark.parametrize("history", ["null", "[]", '{"SkillSinc sync (PC1)": [1]}'])
+    def test_odd_history_reads_as_no_run(
+        self, environment: Environment, config: Path, history: str
+    ) -> None:
+        """History Hotkit didn't write as expected doesn't break status."""
+        del config
+        hotkit = TestHotkit.hotkit(environment)
+        hotkit.install(JOB)
+        local = environment.home / "AppData" / "Local" / "hotkit"
+        local.mkdir(parents=True)
+        (local / "schedules.json").write_text(
+            f'{{"history": {history}}}', encoding="utf-8"
+        )
+
+        details = dict(hotkit.status().details)
+
+        assert details["Last run"] == "none recorded", f"Got {details}"
+
+    def test_unreadable_config_is_reported(self, environment: Environment) -> None:
+        """A config that can't be read is an error, not an empty config."""
+        Hotkit.config_file(environment).mkdir(parents=True)
+
+        with pytest.raises(ScheduleError, match="cannot read"):
+            TestHotkit.hotkit(environment).install(JOB)
+
+    @pytest.mark.usefixtures("config")
+    def test_unwritable_config_is_reported(
+        self, environment: Environment, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failed write names the config."""
+
+        def refuse(*_args: object, **_kwargs: object) -> None:
+            raise PermissionError("denied")
+
+        monkeypatch.setattr("skillsinc.schedule.write_atomically", refuse)
+
+        with pytest.raises(ScheduleError, match="cannot write"):
+            TestHotkit.hotkit(environment).install(JOB)
+
+    def test_invalid_item_is_reported(
+        self, environment: Environment, config: Path
+    ) -> None:
+        """An item that is not JSON is reported, not overwritten."""
+        config.write_text('{"schedules": [{"name": 01}]}', encoding="utf-8")
+
+        with pytest.raises(ScheduleError, match="invalid JSON"):
+            TestHotkit.hotkit(environment).install(JOB)
+
+
 class TestSelection:
     """The platform picks the scheduler; Linux prefers a systemd user session."""
 
@@ -826,6 +1205,22 @@ class TestScheduleCommand:
 
         assert "--log-file" not in out.getvalue(), f"Expected no log: {out.getvalue()}"
         assert "\nLog:" not in out.getvalue(), f"Expected no log: {out.getvalue()}"
+
+    def test_hotkit_install_writes_the_config(self, environment: Environment) -> None:
+        """--scheduler hotkit adds the entry with a log file and runs no command."""
+        config = Hotkit.config_file(environment)
+        config.parent.mkdir(parents=True)
+        config.write_text("{}", encoding="utf-8")
+        runner = FakeRunner()
+        out = io.StringIO()
+
+        status = self.command(environment, runner).run(
+            settings(scheduler="hotkit"), out
+        )
+
+        assert (status, runner.calls) == (0, []), f"Got {status}, {runner.calls}"
+        assert "Registered Hotkit schedule" in out.getvalue(), out.getvalue()
+        assert "--log-file" in config.read_text(encoding="utf-8"), "Expected a log"
 
     def test_dry_run_registers_nothing(self, environment: Environment) -> None:
         """--dry-run prints the definition and runs no scheduler command."""

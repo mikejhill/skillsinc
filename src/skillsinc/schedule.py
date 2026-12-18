@@ -7,6 +7,7 @@ line), so installing again replaces it and removing deletes only it.
 
 from __future__ import annotations
 
+import json
 import plistlib
 import re
 import shlex
@@ -21,9 +22,13 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Final, Protocol, assert_never
 
+from skillsinc.conditions import host_name
 from skillsinc.exceptions import AppError
+from skillsinc.jsonc import Jsonc, Member, ObjectSpan
+from skillsinc.models import JsonValue
 from skillsinc.paths import Environment
 from skillsinc.process import ChildWindows
+from skillsinc.schema import BOM, write_atomically
 
 MINIMUM_INTERVAL: Final = timedelta(minutes=1)
 MAXIMUM_INTERVAL: Final = timedelta(days=31)  # Task Scheduler's repetition limit
@@ -57,6 +62,7 @@ class Scheduler(StrEnum):
     LAUNCHD = "launchd"
     SYSTEMD = "systemd"
     CRON = "cron"
+    HOTKIT = "hotkit"
 
 
 def parse_interval(text: str) -> timedelta:
@@ -612,6 +618,238 @@ class Cron:
         raise ScheduleError(msg)
 
 
+class Hotkit:
+    """Hotkit: one entry in the ``schedules`` array of Hotkit's ``config.json``.
+
+    The entry is named for this machine and limited to it with ``machines``,
+    so a config folder shared by several PCs holds one entry per PC and each
+    install, status, or removal touches only its own. Hotkit reloads the
+    config when the file changes, so no command is needed to apply it.
+    """
+
+    title = "Hotkit schedule"
+    writes_log = True
+    MAXIMUM: Final = timedelta(days=24)  # Hotkit's longest `every`
+    STARTUP_DELAY: Final = "30s"  # lets the network come up after login or wake
+    _STAMP: Final = re.compile(r"(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)")
+
+    def __init__(self, environment: Environment) -> None:
+        self._environment = environment
+        # Hotkit matches `machines` against Windows' computer name
+        self._host = environment.variables.get("COMPUTERNAME", "") or host_name(
+            environment
+        )
+        self.name = f"SkillSinc sync ({self._host})"
+        self._path = self.config_file(environment)
+        self.location = f'"{self.name}" in {self._path}'
+
+    @staticmethod
+    def config_file(environment: Environment) -> Path:
+        """Return Hotkit's ``config.json``, found as Hotkit finds its folder."""
+        folder = environment.directory(
+            "HOTKIT_CONFIG_DIR",
+            environment.directory("XDG_CONFIG_HOME", environment.home / ".config")
+            / "hotkit",
+        )
+        return folder / "config.json"
+
+    def entry(self, job: Job) -> dict[str, JsonValue]:
+        """Return the schedule entry for ``job``."""
+        if job.interval > self.MAXIMUM:
+            msg = (
+                f"Hotkit cannot run every {format_interval(job.interval)};"
+                f" use at most {format_interval(self.MAXIMUM)}"
+            )
+            raise ScheduleError(msg)
+        return {
+            "name": self.name,
+            "description": (
+                f"Runs skillsinc sync every {format_interval(job.interval)} and"
+                " after Hotkit starts or the PC wakes. Written by `skillsinc"
+                " schedule install --scheduler hotkit`."
+            ),
+            "every": format_interval(job.interval),
+            "on": ["startup", "resume"],
+            "delay": self.STARTUP_DELAY,
+            "machines": [self._host],
+            "action": "run.wait",
+            "args": [subprocess.list2cmdline(job.argv), "Hide"],
+        }
+
+    def definition(self, job: Job) -> str:
+        """Return the entry as it is added to ``schedules``."""
+        return json.dumps(self.entry(job), indent=2, ensure_ascii=False) + "\n"
+
+    def install(self, job: Job) -> None:
+        """Replace this machine's entry, or append it, keeping everything else."""
+        entry = self.entry(job)
+        text, bom = self._read()
+        bare = Jsonc.blank_comments(text)
+        root = self._root(bare)
+        member = root.find("schedules")
+        if member is None:
+            updated = Jsonc.insert(text, root, {"schedules": [entry]})
+        else:
+            schedules = self._schedules(bare, member)
+            mine = self._mine(bare, schedules)
+            if mine is None:
+                updated = Jsonc.append(text, schedules, entry)
+            else:
+                updated = Jsonc.replace(text, schedules, {mine: entry})
+        self._write(text, updated, bom)
+
+    def remove(self) -> bool:
+        """Delete this machine's entry if the config holds one."""
+        if not self._path.is_file():
+            return False
+        text, bom = self._read()
+        bare = Jsonc.blank_comments(text)
+        member = self._root(bare).find("schedules")
+        if member is None or bare[member.value_start] != "[":
+            return False
+        schedules = self._schedules(bare, member)
+        mine = self._mine(bare, schedules)
+        if mine is None:
+            return False
+        self._write(text, Jsonc.delete(text, schedules, mine), bom)
+        return True
+
+    def status(self) -> Status:
+        """Read this machine's entry and its last run from Hotkit's history."""
+        if not self._path.is_file():
+            return Status(installed=False)
+        text, _ = self._read()
+        bare = Jsonc.blank_comments(text)
+        member = self._root(bare).find("schedules")
+        if member is None or bare[member.value_start] != "[":
+            return Status(installed=False)
+        schedules = self._schedules(bare, member)
+        mine = self._mine(bare, schedules)
+        if mine is None:
+            return Status(installed=False)
+        entry = self._value(bare, mine)
+        assert isinstance(entry, dict)  # noqa: S101 - _mine only matches objects
+        args = entry.get("args")
+        details = [
+            ("Every", str(entry.get("every", ""))),
+            ("Runs", str(args[0]) if isinstance(args, list) and args else ""),
+        ]
+        if entry.get("enabled") is False:
+            details.append(("Enabled", "no"))
+        details += self._last_run()
+        return Status(installed=True, details=tuple(details))
+
+    def _read(self) -> tuple[str, str]:
+        """Return the config's text without a byte order mark, and the mark.
+
+        Raises:
+            ScheduleError: If Hotkit's config does not exist or can't be read.
+        """
+        try:
+            # newline="" keeps CRLF, so edits keep the file's line endings
+            with self._path.open(encoding="utf-8", newline="") as file:
+                raw = file.read()
+        except FileNotFoundError as err:
+            msg = (
+                f"found no Hotkit config at {self._path}; start Hotkit once, or"
+                " set HOTKIT_CONFIG_DIR to the folder Hotkit uses"
+            )
+            raise ScheduleError(msg) from err
+        except OSError as err:
+            msg = f"cannot read {self._path}: {err}"
+            raise ScheduleError(msg) from err
+        bom = BOM if raw.startswith(BOM) else ""
+        return raw.removeprefix(BOM), bom
+
+    def _write(self, original: str, updated: str, bom: str) -> None:
+        """Write ``updated`` unless the file changed since it was read."""
+        if updated == original:
+            return
+
+        def unchanged() -> None:
+            if self._read() != (original, bom):
+                msg = f"{self._path} changed while SkillSinc was editing it; try again"
+                raise ScheduleError(msg)
+
+        try:
+            write_atomically(
+                self._path,
+                bom + updated,
+                mode_from=self._path.stat(),
+                check=unchanged,
+            )
+        except OSError as err:
+            msg = f"cannot write {self._path}: {err}"
+            raise ScheduleError(msg) from err
+
+    def _root(self, bare: str) -> ObjectSpan:
+        """Return the config's top-level object."""
+        try:
+            return Jsonc.object_at(bare, 0)
+        except ValueError as err:
+            msg = f"{self._path}: not a JSONC object: {err}"
+            raise ScheduleError(msg) from err
+
+    def _schedules(self, bare: str, member: Member) -> ObjectSpan:
+        """Return the ``schedules`` array."""
+        try:
+            return Jsonc.array_at(bare, member.value_start)
+        except ValueError as err:
+            msg = f'{self._path}: "schedules" must be an array: {err}'
+            raise ScheduleError(msg) from err
+
+    def _mine(self, bare: str, schedules: ObjectSpan) -> Member | None:
+        """Return this machine's entry; Hotkit compares names ignoring case."""
+        wanted = self.name.casefold()
+        for item in schedules.members:
+            value = self._value(bare, item)
+            name = value.get("name") if isinstance(value, dict) else None
+            if isinstance(name, str) and name.casefold() == wanted:
+                return item
+        return None
+
+    def _value(self, bare: str, item: Member) -> object:
+        """Parse one item of ``bare``."""
+        piece = Jsonc.blank_trailing_commas(bare[item.value_start : item.value_end])
+        try:
+            value: object = json.loads(piece)
+        except ValueError as err:
+            msg = f'{self._path}: invalid JSON in "schedules": {err}'
+            raise ScheduleError(msg) from err
+        return value
+
+    def _last_run(self) -> list[tuple[str, str]]:
+        """Return the newest run Hotkit recorded, from its machine-local history."""
+        local = self._environment.directory(
+            "LOCALAPPDATA", self._environment.home / "AppData" / "Local"
+        )
+        try:
+            state = json.loads(
+                (local / "hotkit" / "schedules.json").read_text(encoding="utf-8-sig")
+            )
+            history = state["history"]
+            if not isinstance(history, dict):
+                raise TypeError  # noqa: TRY301 - handled with the other shapes
+            runs = next(
+                runs
+                for name, runs in history.items()
+                if name.casefold() == self.name.casefold()
+            )
+            last = runs[-1]
+        except (OSError, ValueError, KeyError, TypeError, IndexError, StopIteration):
+            last = None
+        if not isinstance(last, dict):
+            return [("Last run", "none recorded")]
+        # Hotkit records local time as YYYYMMDDHHMMSS (AutoHotkey's A_Now)
+        stamp = self._STAMP.fullmatch(str(last.get("start", "")))
+        started = "{}-{}-{}T{}:{}:{}".format(*stamp.groups()) if stamp else "unknown"
+        return [
+            ("Last run", started),
+            ("Last result", str(last.get("result", "unknown"))),
+            ("Log", "Hotkit tray > Schedules"),
+        ]
+
+
 def detect(platform: str, runner: Runner) -> Scheduler:
     """Choose the scheduler for ``platform``.
 
@@ -644,6 +882,8 @@ def backend(scheduler: Scheduler, runner: Runner, environment: Environment) -> B
             return SystemdTimer(runner, environment)
         case Scheduler.CRON:
             return Cron(runner)
+        case Scheduler.HOTKIT:
+            return Hotkit(environment)
     return assert_never(scheduler)
 
 
