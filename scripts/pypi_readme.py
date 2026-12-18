@@ -63,7 +63,7 @@ class PypiReadme:
         if target.is_file() and target.read_text("utf-8") == expected:
             return 0
         sys.stderr.write(
-            "README.pypi.md is stale; run: uv run scripts/pypi_readme.py\n"
+            "README.pypi.md is stale; run: uv run poe pypi-readme\n"
         )
         return 1
 
