@@ -26,6 +26,16 @@ class TestStateLock:
         assert content == f"{os.getpid()}\n", f"Expected current PID, got {content!r}"
         assert path.exists() is False, f"Expected released lock, found {path}"
 
+    def test_release_keeps_a_lock_another_run_reclaimed(self, tmp_path: Path) -> None:
+        """A run that outlived its lock never removes its successor's."""
+        path = tmp_path / "sync.lock"
+        successor = f"{os.getpid() + 1}\n"
+
+        with StateLock(path):
+            path.write_text(successor, encoding="utf-8")
+
+        assert path.read_text(encoding="utf-8") == successor
+
     def test_second_writer_is_refused(self, tmp_path: Path) -> None:
         """A held lock rejects a second writer without removing the first lock."""
         path = tmp_path / "sync.lock"

@@ -28,6 +28,7 @@ from skillsinc.exceptions import LockError, SourceError
 from skillsinc.lock import StateLock
 from skillsinc.paths import Environment
 from skillsinc.process import ChildWindows
+from skillsinc.renames import replace_when_free
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,7 @@ class Category(StrEnum):
     CONTENT = "content"
     GIT_MISSING = "git-missing"
     TIMEOUT = "timeout"
+    FILESYSTEM = "filesystem"
     OTHER = "other"
 
 
@@ -219,8 +221,8 @@ class RemoteCache:
     def checkout(self, source: SourceConfig) -> Checkout:
         """Return the library directory to read for ``source``.
 
-        Refreshes the cache when due. When a refresh fails, the last good
-        checkout is returned with a warning.
+        Refreshes the cache when due. When a refresh fails, or the cache
+        cannot be written, the last good checkout is returned with a warning.
 
         Raises:
             SourceError: If no checkout is available at all.
@@ -232,15 +234,36 @@ class RemoteCache:
         if cached is not None and not self._due(remote, state):
             logger.debug("source '%s': using cached %s", source.name, state.commit)
             return Checkout(self._library(cached, remote))
+        refreshed: Checkout | None = None
         try:
             with StateLock(cache / "refresh.lock", stale_after=LOCK_STALE_SECONDS):
-                return self._refresh(source, remote, state, cached)
+                refreshed = self._refresh(source, remote, state, cached)
         except LockError as err:
             if cached is None:
                 msg = f"source '{source.name}': {err}"
                 raise SourceError(msg) from err
             logger.info("source '%s': %s; using the cached copy", source.name, err)
             return Checkout(self._library(cached, remote))
+        except OSError as err:
+            # The lock or ``state.json`` could not be written or removed, so
+            # the failure cannot be recorded
+            failure = self._refresh_error(err, remote)
+            message = (
+                f"source '{source.name}' ({remote.label}): {failure}; {failure.hint}"
+            )
+            if refreshed is not None:
+                # Only releasing the lock failed; the refresh itself is complete
+                logger.info("%s", message)
+                warnings = [
+                    text for text in (refreshed.warning, message) if text is not None
+                ]
+                return replace(refreshed, warning="; ".join(warnings))
+            if cached is None:
+                raise SourceError(message) from err
+            warning = f"{message}. Using cached commit {str(state.commit)[:12]}"
+            logger.info("%s", warning)
+            return Checkout(self._library(cached, remote), warning)
+        return refreshed
 
     def state(self, source: SourceConfig) -> RemoteState:
         """Return the stored state of ``source``'s cache (empty when absent)."""
@@ -297,7 +320,9 @@ class RemoteCache:
                 commit, tree = self._update(cache, remote, wanted)
                 state = replace(state, commit=commit, tree=tree, updated_at=now)
                 cached = cache / tree
-        except RefreshError as err:
+            state = self._prune(cache, state)
+        except (RefreshError, OSError) as caught:
+            err = self._refresh_error(caught, remote)
             state = replace(
                 state,
                 checked_at=now,
@@ -325,8 +350,19 @@ class RemoteCache:
             category=None,
             hint=None,
         )
-        self._save(cache, self._prune(cache, state))
+        self._save(cache, state)
         return Checkout(self._library(cached, remote))
+
+    def _refresh_error(
+        self, err: RefreshError | OSError, remote: RemoteConfig
+    ) -> RefreshError:
+        """Return ``err``, describing a file error as a failed refresh."""
+        if isinstance(err, RefreshError):
+            return err
+        category = Category.FILESYSTEM
+        return RefreshError(
+            f"cannot update the cache: {err}", category, self._hint(category, remote)
+        )
 
     def _resolve(self, remote: RemoteConfig) -> tuple[str, str]:
         """Return the commit ``remote.ref`` names now and the ref to fetch it by.
@@ -412,7 +448,7 @@ class RemoteCache:
             LOCAL_TIMEOUT,
         )
         self._refuse_links(staging, remote)
-        staging.replace(target)
+        replace_when_free(staging, target)
         return fetched, tree
 
     def _refuse_links(self, staging: Path, remote: RemoteConfig) -> None:
@@ -544,6 +580,12 @@ class RemoteCache:
             return "check the source's 'ref' setting"
         if category is Category.NETWORK:
             return "check the network connection or proxy"
+        if category is Category.FILESYSTEM:
+            return (
+                "check the cache folder's permissions and free space; on Windows,"
+                " another program such as a security scanner may hold its files"
+                " open. The next run tries again"
+            )
         return "run the Git command by hand to see the full error"
 
     # Cache files
@@ -551,7 +593,8 @@ class RemoteCache:
     def _due(self, remote: RemoteConfig, state: RemoteState) -> bool:
         """Return True if the remote should be contacted on this run."""
         if remote.pinned:
-            return state.commit != remote.ref
+            # A failure recorded for a fetched pin is unfinished local cleanup
+            return state.failing or state.commit != remote.ref
         if not remote.refresh or state.failing:
             return True
         checked = self._parse_time(state.checked_at)
@@ -577,7 +620,7 @@ class RemoteCache:
         staging = cache / f"{STATE_FILE}.tmp"
         data = {"version": STATE_VERSION, **asdict(state)}
         staging.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        staging.replace(cache / STATE_FILE)
+        replace_when_free(staging, cache / STATE_FILE)
 
     def _prune(self, cache: Path, state: RemoteState) -> RemoteState:
         """Retire checkouts other than the current one; remove them after a grace.

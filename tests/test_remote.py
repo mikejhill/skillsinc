@@ -11,7 +11,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,6 +34,7 @@ from skillsinc.remote import (
     RemoteCache,
     RemoteState,
 )
+from skillsinc.renames import RETRY_DELAYS, replace_when_free
 from skillsinc.sources import SourceReader
 
 SKILL = "---\nname: {name}\ndescription: {text}\n---\n{text}\n"
@@ -152,8 +153,11 @@ def git_environment(tmp_path: Path) -> Environment:
         "GIT_COMMITTER_NAME": "Test",
         "GIT_COMMITTER_EMAIL": "test@example.invalid",
     }
-    # Project discovery starts here, never in the checkout running the tests
-    return Environment(home, variables, sys.platform, tmp_path)
+    # Project discovery stops at the home directory, so starting inside it keeps
+    # the search away from the real one, which on Windows holds ``tmp_path``
+    work = home / "work"
+    work.mkdir()
+    return Environment(home, variables, sys.platform, work)
 
 
 @pytest.fixture
@@ -860,6 +864,241 @@ class TestFailures:
             RemoteCache(Environment(tmp_path, {}, sys.platform)).state(source)
 
 
+class Refusal:
+    """Refuse operations on matching paths as Windows does for files held open."""
+
+    def __init__(self, suffix: str, times: int, code: int | None = 5) -> None:
+        self.attempts = 0
+        self.waits: list[float] = []
+        self._suffix = suffix
+        self._times = times
+        self._code = code
+
+    def install(self, monkeypatch: pytest.MonkeyPatch, method: str = "replace") -> None:
+        """Patch a ``Path`` method and skip the waits between attempts."""
+        real = getattr(Path, method)
+
+        def refuse(path: Path, *args: object, **options: object) -> object:
+            if path.name.endswith(self._suffix):
+                self.attempts += 1
+                if self.attempts <= self._times:
+                    err = PermissionError(13, "Access is denied", str(path))
+                    if self._code is not None:
+                        err.winerror = self._code  # ty: ignore[unresolved-attribute]
+                    raise err
+            return real(path, *args, **options)
+
+        monkeypatch.setattr(Path, method, refuse)
+        monkeypatch.setattr("skillsinc.renames.sleep", self.waits.append)
+
+
+class TestFilesHeldOpen:
+    """Another program holding cache files open never stops a run."""
+
+    @pytest.mark.parametrize("code", [5, 32, 33])
+    @pytest.mark.parametrize("suffix", [".partial", f"{STATE_FILE}.tmp"])
+    def test_brief_refusals_are_waited_out(
+        self,
+        git_environment: Environment,
+        repository: Repository,
+        monkeypatch: pytest.MonkeyPatch,
+        suffix: str,
+        code: int,
+    ) -> None:
+        """A rename refused at first succeeds without a warning."""
+        source = _source(git_environment, repository)
+        refusal = Refusal(suffix, times=3, code=code)
+        refusal.install(monkeypatch)
+
+        checkout = RemoteCache(git_environment).checkout(source)
+
+        assert checkout.warning is None
+        assert (checkout.path / "skills" / "hello" / "SKILL.md").is_file()
+        assert not RemoteCache(git_environment).state(source).failing
+        assert refusal.attempts == 4
+        assert refusal.waits == list(RETRY_DELAYS[:3])
+
+    def test_other_permission_errors_are_not_retried(
+        self,
+        git_environment: Environment,
+        repository: Repository,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A refusal that is not Windows' own is final at once."""
+        source = _source(git_environment, repository)
+        refusal = Refusal(".partial", times=1, code=None)
+        refusal.install(monkeypatch)
+
+        with pytest.raises(SourceError, match="cannot update the cache"):
+            RemoteCache(git_environment).checkout(source)
+
+        assert (refusal.attempts, refusal.waits) == (1, [])
+
+    def test_lasting_refusal_serves_the_cached_commit_then_recovers(
+        self,
+        git_environment: Environment,
+        repository: Repository,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The last good checkout is read, and the next run updates it."""
+        source = _source(git_environment, repository)
+        RemoteCache(git_environment).checkout(source)
+        repository.commit(_skill("second"))
+        reader = SourceReader(remotes=RemoteCache(git_environment))
+        with monkeypatch.context() as patch:
+            refusal = Refusal(".partial", times=100)
+            refusal.install(patch)
+            items = reader.read(source)
+
+        assert _names(items) == ["hello"]
+        assert "Using cached commit" in reader.warnings["remote"]
+        assert refusal.attempts == len(RETRY_DELAYS) + 1
+        state = RemoteCache(git_environment).state(source)
+        assert (state.failures, state.category) == (1, "filesystem")
+
+        items = SourceReader(remotes=RemoteCache(git_environment)).read(source)
+        assert sorted(_names(items)) == ["hello", "second"]
+        assert not RemoteCache(git_environment).state(source).failing
+
+    def test_unwritable_state_serves_the_cached_commit(
+        self,
+        git_environment: Environment,
+        repository: Repository,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A run that cannot record its refresh still reads the library."""
+        source = _source(git_environment, repository)
+        RemoteCache(git_environment).checkout(source)
+        Refusal(f"{STATE_FILE}.tmp", times=100).install(monkeypatch)
+
+        checkout = RemoteCache(git_environment).checkout(source)
+
+        assert (checkout.path / "skills" / "hello" / "SKILL.md").is_file()
+        assert checkout.warning is not None
+        assert "cannot update the cache" in checkout.warning
+
+    def test_unwritable_state_without_cache_fails_the_source(
+        self,
+        git_environment: Environment,
+        repository: Repository,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The first fetch reports a source error, not a crash."""
+        source = _source(git_environment, repository)
+        Refusal(f"{STATE_FILE}.tmp", times=100).install(monkeypatch)
+
+        with pytest.raises(SourceError, match="cannot update the cache"):
+            RemoteCache(git_environment).checkout(source)
+
+    def test_brief_refusal_to_release_the_lock_is_waited_out(
+        self,
+        git_environment: Environment,
+        repository: Repository,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A lock file held open for a moment is still removed."""
+        source = _source(git_environment, repository)
+        Refusal("refresh.lock", times=3).install(monkeypatch, "unlink")
+
+        checkout = RemoteCache(git_environment).checkout(source)
+
+        assert checkout.warning is None
+        assert not (source.path / "refresh.lock").exists()
+
+    @pytest.mark.parametrize("first", [True, False])
+    def test_refreshed_checkout_is_kept_when_the_lock_stays(
+        self,
+        git_environment: Environment,
+        repository: Repository,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        first: bool,
+    ) -> None:
+        """A completed refresh is read even if its lock cannot be removed."""
+        source = _source(git_environment, repository)
+        if not first:
+            RemoteCache(git_environment).checkout(source)
+        repository.commit(_skill("second"))
+        Refusal("refresh.lock", times=100).install(monkeypatch, "unlink")
+
+        checkout = RemoteCache(git_environment).checkout(source)
+
+        assert (checkout.path / "skills" / "second" / "SKILL.md").is_file()
+        assert checkout.warning is not None
+        assert "cannot update the cache" in checkout.warning
+
+    @pytest.mark.parametrize("pinned", [True, False])
+    def test_unlistable_cache_is_recorded_until_cleanup_succeeds(
+        self,
+        git_environment: Environment,
+        repository: Repository,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        pinned: bool,
+    ) -> None:
+        """``status`` reports a refresh whose cleanup could not run."""
+        settings = {"ref": repository.commit(_skill("pin"))} if pinned else {}
+        source = _source(git_environment, repository, **settings)
+        RemoteCache(git_environment).checkout(source)
+        real = Path.iterdir
+
+        def refuse(path: Path) -> Iterator[Path]:
+            if path == source.path:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+
+        # Without its state, the next refresh fetches and then cannot clean up
+        (source.path / STATE_FILE).unlink()
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "iterdir", refuse)
+            checkout = RemoteCache(git_environment).checkout(source)
+
+        assert checkout.warning is not None
+        state = RemoteCache(git_environment).state(source)
+        assert (state.failures, state.category) == (1, "filesystem")
+        assert RemoteCache(git_environment).checkout(source).warning is None
+        assert not RemoteCache(git_environment).state(source).failing
+
+    def test_plan_reports_the_refusal_instead_of_crashing(
+        self,
+        git_environment: Environment,
+        repository: Repository,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """``plan`` finishes with a warning and exits 1."""
+        _config(git_environment, repository)
+        assert _run(git_environment, "sync")[0] == 0
+        repository.commit(_skill("second"))
+        Refusal(".partial", times=100).install(monkeypatch)
+
+        status, output = _run(git_environment, "plan")
+
+        assert status == 1
+        assert "warning: source 'remote'" in output
+        assert "Using cached commit" in output
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows file sharing")
+    def test_windows_rename_waits_for_a_real_open_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Windows refuses the rename until the file inside is closed."""
+        staging = tmp_path / "tree.partial"
+        staging.mkdir()
+        (staging / "file").write_text("x", encoding="utf-8")
+        waits: list[float] = []
+        with (staging / "file").open(encoding="utf-8") as handle:
+
+            def close(delay: float) -> None:
+                waits.append(delay)
+                handle.close()
+
+            monkeypatch.setattr("skillsinc.renames.sleep", close)
+            replace_when_free(staging, tmp_path / "tree")
+
+        assert waits == [RETRY_DELAYS[0]]
+        assert (tmp_path / "tree" / "file").is_file()
+
+
 class TestAuthentication:
     """Tokens reach Git through its environment, never its command line."""
 
@@ -977,12 +1216,12 @@ class TestJourneys:
         self, git_environment: Environment, tmp_path: Path
     ) -> None:
         """A config above the test run is never found as a project config."""
+        above = tmp_path / ".config" / "skillsinc" / "config.json"
+        above.parent.mkdir(parents=True)
+        above.write_text("{}", encoding="utf-8")
+
         found = git_environment.project_config()
 
-        assert git_environment.working_directory == tmp_path, (
-            f"Expected discovery from {tmp_path},"
-            f" got {git_environment.working_directory}"
-        )
         assert found is None, f"Expected no project config, got {found}"
 
     def test_sync_status_and_failure_journey(
