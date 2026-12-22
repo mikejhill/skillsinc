@@ -28,6 +28,7 @@ from skillsinc.exceptions import LockError, SourceError
 from skillsinc.lock import StateLock
 from skillsinc.paths import Environment
 from skillsinc.process import ChildWindows
+from skillsinc.renames import replace_when_free
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,7 @@ class Category(StrEnum):
     CONTENT = "content"
     GIT_MISSING = "git-missing"
     TIMEOUT = "timeout"
+    FILESYSTEM = "filesystem"
     OTHER = "other"
 
 
@@ -219,8 +221,8 @@ class RemoteCache:
     def checkout(self, source: SourceConfig) -> Checkout:
         """Return the library directory to read for ``source``.
 
-        Refreshes the cache when due. When a refresh fails, the last good
-        checkout is returned with a warning.
+        Refreshes the cache when due. When a refresh fails, or the cache
+        cannot be written, the last good checkout is returned with a warning.
 
         Raises:
             SourceError: If no checkout is available at all.
@@ -241,6 +243,18 @@ class RemoteCache:
                 raise SourceError(msg) from err
             logger.info("source '%s': %s; using the cached copy", source.name, err)
             return Checkout(self._library(cached, remote))
+        except OSError as err:
+            # The lock or ``state.json`` could not be written or removed
+            hint = self._hint(Category.FILESYSTEM, remote)
+            message = (
+                f"source '{source.name}' ({remote.label}): cannot update the"
+                f" cache: {err}; {hint}"
+            )
+            if cached is None:
+                raise SourceError(message) from err
+            warning = f"{message}. Using cached commit {str(state.commit)[:12]}"
+            logger.info("%s", warning)
+            return Checkout(self._library(cached, remote), warning)
 
     def state(self, source: SourceConfig) -> RemoteState:
         """Return the stored state of ``source``'s cache (empty when absent)."""
@@ -294,7 +308,7 @@ class RemoteCache:
         try:
             commit, wanted = self._resolve(remote)
             if cached is None or commit != state.commit:
-                commit, tree = self._update(cache, remote, wanted)
+                commit, tree = self._update_files(cache, remote, wanted)
                 state = replace(state, commit=commit, tree=tree, updated_at=now)
                 cached = cache / tree
         except RefreshError as err:
@@ -362,6 +376,21 @@ class RemoteCache:
             return (f"{ref}^{{}}", ref)
         return (f"refs/heads/{ref}", f"refs/tags/{ref}^{{}}", f"refs/tags/{ref}")
 
+    def _update_files(
+        self, cache: Path, remote: RemoteConfig, wanted: str
+    ) -> tuple[str, str]:
+        """Run ``_update``, reporting file errors as a failed refresh.
+
+        Raises:
+            RefreshError: If the update fails, whatever the cause.
+        """
+        try:
+            return self._update(cache, remote, wanted)
+        except OSError as err:
+            category = Category.FILESYSTEM
+            msg = f"cannot update the cache: {err}"
+            raise RefreshError(msg, category, self._hint(category, remote)) from err
+
     def _update(
         self, cache: Path, remote: RemoteConfig, wanted: str
     ) -> tuple[str, str]:
@@ -412,7 +441,7 @@ class RemoteCache:
             LOCAL_TIMEOUT,
         )
         self._refuse_links(staging, remote)
-        staging.replace(target)
+        replace_when_free(staging, target)
         return fetched, tree
 
     def _refuse_links(self, staging: Path, remote: RemoteConfig) -> None:
@@ -544,6 +573,12 @@ class RemoteCache:
             return "check the source's 'ref' setting"
         if category is Category.NETWORK:
             return "check the network connection or proxy"
+        if category is Category.FILESYSTEM:
+            return (
+                "check the cache folder's permissions and free space; on Windows,"
+                " another program such as a security scanner may hold its files"
+                " open. The next run tries again"
+            )
         return "run the Git command by hand to see the full error"
 
     # Cache files
@@ -577,7 +612,7 @@ class RemoteCache:
         staging = cache / f"{STATE_FILE}.tmp"
         data = {"version": STATE_VERSION, **asdict(state)}
         staging.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        staging.replace(cache / STATE_FILE)
+        replace_when_free(staging, cache / STATE_FILE)
 
     def _prune(self, cache: Path, state: RemoteState) -> RemoteState:
         """Retire checkouts other than the current one; remove them after a grace.

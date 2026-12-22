@@ -28,6 +28,7 @@ graph LR
 | `conditions`, `selection`     | Define sync profiles; choose the active ones and narrow routes to them |
 | `sources`                     | Read a library completely, expanding plugins, or raise `SourceError`   |
 | `remote`                      | Refresh Git sources into last-known-good cached checkouts              |
+| `renames`                     | Rename a path, waiting out programs that briefly hold it open          |
 | `secrets`                     | Resolve `${secret:NAME}` in MCP servers from this machine's secrets    |
 | `apm`                         | Parse APM manifests, map their MCP servers, convert their hook files   |
 | `importer`                    | `mcp import`: read a harness's server back into a library definition   |
