@@ -593,7 +593,8 @@ class RemoteCache:
     def _due(self, remote: RemoteConfig, state: RemoteState) -> bool:
         """Return True if the remote should be contacted on this run."""
         if remote.pinned:
-            return state.commit != remote.ref
+            # A failure recorded for a fetched pin is unfinished local cleanup
+            return state.failing or state.commit != remote.ref
         if not remote.refresh or state.failing:
             return True
         checked = self._parse_time(state.checked_at)

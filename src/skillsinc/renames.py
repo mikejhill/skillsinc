@@ -25,23 +25,17 @@ def replace_when_free(source: Path, target: Path) -> None:
         OSError: If the rename fails for another reason or is still refused
             after the last attempt.
     """
-    _when_free(lambda: source.replace(target))
+    when_free(lambda: source.replace(target))
 
 
-def unlink_when_free(path: Path) -> None:
-    """Remove a file if present, waiting out programs that hold it open.
-
-    Raises:
-        OSError: If the removal fails for another reason or is still refused
-            after the last attempt.
-    """
-    _when_free(lambda: path.unlink(missing_ok=True))
-
-
-def _when_free(operation: Callable[[], object]) -> None:
+def when_free(operation: Callable[[], object]) -> None:
     """Run ``operation``, repeating it while Windows reports the file held open.
 
     Only Windows refuses such operations, so elsewhere every error is final.
+
+    Raises:
+        OSError: If the operation fails for another reason or is still refused
+            after the last attempt.
     """
     for delay in RETRY_DELAYS:
         try:

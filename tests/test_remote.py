@@ -1027,14 +1027,18 @@ class TestFilesHeldOpen:
         assert checkout.warning is not None
         assert "cannot update the cache" in checkout.warning
 
-    def test_unlistable_cache_is_recorded_as_a_failure(
+    @pytest.mark.parametrize("pinned", [True, False])
+    def test_unlistable_cache_is_recorded_until_cleanup_succeeds(
         self,
         git_environment: Environment,
         repository: Repository,
         monkeypatch: pytest.MonkeyPatch,
+        *,
+        pinned: bool,
     ) -> None:
         """``status`` reports a refresh whose cleanup could not run."""
-        source = _source(git_environment, repository)
+        settings = {"ref": repository.commit(_skill("pin"))} if pinned else {}
+        source = _source(git_environment, repository, **settings)
         RemoteCache(git_environment).checkout(source)
         real = Path.iterdir
 
@@ -1043,13 +1047,17 @@ class TestFilesHeldOpen:
                 raise PermissionError(13, "Permission denied", str(path))
             return real(path)
 
-        monkeypatch.setattr(Path, "iterdir", refuse)
-
-        checkout = RemoteCache(git_environment).checkout(source)
+        # Without its state, the next refresh fetches and then cannot clean up
+        (source.path / STATE_FILE).unlink()
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "iterdir", refuse)
+            checkout = RemoteCache(git_environment).checkout(source)
 
         assert checkout.warning is not None
         state = RemoteCache(git_environment).state(source)
         assert (state.failures, state.category) == (1, "filesystem")
+        assert RemoteCache(git_environment).checkout(source).warning is None
+        assert not RemoteCache(git_environment).state(source).failing
 
     def test_plan_reports_the_refusal_instead_of_crashing(
         self,

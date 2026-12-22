@@ -11,7 +11,7 @@ from types import TracebackType
 from typing import Final, Self
 
 from skillsinc.exceptions import LockError
-from skillsinc.renames import unlink_when_free
+from skillsinc.renames import when_free
 
 STALE_AFTER_SECONDS: Final = 3600
 # Windows: OpenProcess access right and the exit code of a running process
@@ -95,8 +95,21 @@ class StateLock:
     ) -> None:
         """Release the lock."""
         if self._held:
-            unlink_when_free(self._path)
+            when_free(self._remove_own)
             self._held = False
+
+    def _remove_own(self) -> None:
+        """Remove the lock file unless another run has reclaimed it as stale."""
+        if self._holder() in (os.getpid(), 0):
+            self._path.unlink(missing_ok=True)
+
+    def _holder(self) -> int:
+        """Return the process ID in the lock file, or 0 when it is unreadable."""
+        try:
+            content = self._path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            return 0
+        return int(content) if content.isdigit() else 0
 
     def _is_stale(self) -> bool:
         """Return True if the holder is gone or the lock is older than the limit."""
@@ -104,11 +117,7 @@ class StateLock:
             age = time.time() - self._path.stat().st_mtime
         except FileNotFoundError:
             return False
-        try:
-            content = self._path.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError):
-            content = ""
         if age > self._stale_after:
             return True
-        holder = int(content) if content.isdigit() else 0
+        holder = self._holder()
         return holder != os.getpid() and not process_exists(holder)
