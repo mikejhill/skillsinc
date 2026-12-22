@@ -234,9 +234,10 @@ class RemoteCache:
         if cached is not None and not self._due(remote, state):
             logger.debug("source '%s': using cached %s", source.name, state.commit)
             return Checkout(self._library(cached, remote))
+        refreshed: Checkout | None = None
         try:
             with StateLock(cache / "refresh.lock", stale_after=LOCK_STALE_SECONDS):
-                return self._refresh(source, remote, state, cached)
+                refreshed = self._refresh(source, remote, state, cached)
         except LockError as err:
             if cached is None:
                 msg = f"source '{source.name}': {err}"
@@ -244,17 +245,25 @@ class RemoteCache:
             logger.info("source '%s': %s; using the cached copy", source.name, err)
             return Checkout(self._library(cached, remote))
         except OSError as err:
-            # The lock or ``state.json`` could not be written or removed
-            hint = self._hint(Category.FILESYSTEM, remote)
+            # The lock or ``state.json`` could not be written or removed, so
+            # the failure cannot be recorded
+            failure = self._refresh_error(err, remote)
             message = (
-                f"source '{source.name}' ({remote.label}): cannot update the"
-                f" cache: {err}; {hint}"
+                f"source '{source.name}' ({remote.label}): {failure}; {failure.hint}"
             )
+            if refreshed is not None:
+                # Only releasing the lock failed; the refresh itself is complete
+                logger.info("%s", message)
+                warnings = [
+                    text for text in (refreshed.warning, message) if text is not None
+                ]
+                return replace(refreshed, warning="; ".join(warnings))
             if cached is None:
                 raise SourceError(message) from err
             warning = f"{message}. Using cached commit {str(state.commit)[:12]}"
             logger.info("%s", warning)
             return Checkout(self._library(cached, remote), warning)
+        return refreshed
 
     def state(self, source: SourceConfig) -> RemoteState:
         """Return the stored state of ``source``'s cache (empty when absent)."""
@@ -308,10 +317,12 @@ class RemoteCache:
         try:
             commit, wanted = self._resolve(remote)
             if cached is None or commit != state.commit:
-                commit, tree = self._update_files(cache, remote, wanted)
+                commit, tree = self._update(cache, remote, wanted)
                 state = replace(state, commit=commit, tree=tree, updated_at=now)
                 cached = cache / tree
-        except RefreshError as err:
+            state = self._prune(cache, state)
+        except (RefreshError, OSError) as caught:
+            err = self._refresh_error(caught, remote)
             state = replace(
                 state,
                 checked_at=now,
@@ -339,8 +350,19 @@ class RemoteCache:
             category=None,
             hint=None,
         )
-        self._save(cache, self._prune(cache, state))
+        self._save(cache, state)
         return Checkout(self._library(cached, remote))
+
+    def _refresh_error(
+        self, err: RefreshError | OSError, remote: RemoteConfig
+    ) -> RefreshError:
+        """Return ``err``, describing a file error as a failed refresh."""
+        if isinstance(err, RefreshError):
+            return err
+        category = Category.FILESYSTEM
+        return RefreshError(
+            f"cannot update the cache: {err}", category, self._hint(category, remote)
+        )
 
     def _resolve(self, remote: RemoteConfig) -> tuple[str, str]:
         """Return the commit ``remote.ref`` names now and the ref to fetch it by.
@@ -375,21 +397,6 @@ class RemoteCache:
         if ref.startswith("refs/"):
             return (f"{ref}^{{}}", ref)
         return (f"refs/heads/{ref}", f"refs/tags/{ref}^{{}}", f"refs/tags/{ref}")
-
-    def _update_files(
-        self, cache: Path, remote: RemoteConfig, wanted: str
-    ) -> tuple[str, str]:
-        """Run ``_update``, reporting file errors as a failed refresh.
-
-        Raises:
-            RefreshError: If the update fails, whatever the cause.
-        """
-        try:
-            return self._update(cache, remote, wanted)
-        except OSError as err:
-            category = Category.FILESYSTEM
-            msg = f"cannot update the cache: {err}"
-            raise RefreshError(msg, category, self._hint(category, remote)) from err
 
     def _update(
         self, cache: Path, remote: RemoteConfig, wanted: str

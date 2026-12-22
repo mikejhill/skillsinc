@@ -11,6 +11,7 @@ from types import TracebackType
 from typing import Final, Self
 
 from skillsinc.exceptions import LockError
+from skillsinc.renames import unlink_when_free
 
 STALE_AFTER_SECONDS: Final = 3600
 # Windows: OpenProcess access right and the exit code of a running process
@@ -94,7 +95,7 @@ class StateLock:
     ) -> None:
         """Release the lock."""
         if self._held:
-            self._path.unlink(missing_ok=True)
+            unlink_when_free(self._path)
             self._held = False
 
     def _is_stale(self) -> bool:
