@@ -886,7 +886,7 @@ class Refusal:
             return real(path, target)
 
         monkeypatch.setattr(Path, "replace", rename)
-        monkeypatch.setattr("skillsinc.renames.time.sleep", self.waits.append)
+        monkeypatch.setattr("skillsinc.renames.sleep", self.waits.append)
 
 
 class TestFilesHeldOpen:
@@ -1020,7 +1020,7 @@ class TestFilesHeldOpen:
                 waits.append(delay)
                 handle.close()
 
-            monkeypatch.setattr("skillsinc.renames.time.sleep", close)
+            monkeypatch.setattr("skillsinc.renames.sleep", close)
             replace_when_free(staging, tmp_path / "tree")
 
         assert waits == [RETRY_DELAYS[0]]

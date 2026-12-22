@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import logging
-import time
 from pathlib import Path
+from time import sleep
 from typing import Final
 
 logger = logging.getLogger(__name__)
@@ -33,7 +33,7 @@ def replace_when_free(source: Path, target: Path) -> None:
             if getattr(err, "winerror", None) not in HELD_OPEN:
                 raise
             logger.debug("%s; trying again in %g seconds", err, delay)
-            time.sleep(delay)
+            sleep(delay)
         else:
             return
     source.replace(target)
