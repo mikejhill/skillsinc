@@ -29,7 +29,7 @@ While the version is below 1.0, breaking changes bump the minor version.
 | `feat!:` / `BREAKING CHANGE:` | `feat!: rename the routes table`        | 0.5.0 (1.0+ → major)    |
 | others                        | `docs:`, `ci:`, `chore:`, `test:`, ...  | no release              |
 
-`feat`, `fix`, `perf`, `revert`, and `docs` commits appear in the changelog; the other types are hidden. To force a specific version, merge a commit whose body has a `Release-As: 1.0.0` footer.
+`feat`, `fix`, `perf`, and `revert` commits appear in the changelog; the other types are hidden. To force a specific version, merge a commit whose body has a `Release-As: 1.0.0` footer.
 
 Release Please runs through the owner's shared reusable workflow (`mikejhill/workflows`, `release-please.yml`), pinned by commit SHA in `release.yml`. It runs `googleapis/release-please-action` as the release App, keeps the release PR up to date with `main`, and arms auto-merge on the head it validated. No personal access token is used, and no release tooling is installed in this repository ([decision 0034](../decisions/0034-shared-release-please-workflow.md)).
 
