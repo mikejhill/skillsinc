@@ -13,7 +13,7 @@ from pathlib import Path
 from skillsinc.exceptions import ConflictError
 from skillsinc.manifest import ManifestStore, Ownership
 from skillsinc.models import Digest
-from skillsinc.paths import destination_file, disk_name
+from skillsinc.paths import DiskSpelling, destination_file
 from skillsinc.plan import Action, Change, DestinationPlan, Plan
 
 logger = logging.getLogger(__name__)
@@ -251,8 +251,9 @@ class Applier:
         for part, before in zip(Path(path).parts, spellings, strict=True):
             wanted = folder / part
             try:
-                name = disk_name(folder, part)
-                if name is not None and name != part and {*before} != {part}:
+                changed = {*before} != {part}
+                name = DiskSpelling().name(folder, part) if changed else part
+                if name not in {None, part}:
                     (folder / name).rename(wanted)
             except FileNotFoundError:
                 return

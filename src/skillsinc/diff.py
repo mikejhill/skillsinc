@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import stat
 import sys
 from collections import defaultdict
@@ -13,7 +14,7 @@ from skillsinc.entries import EntryFile, JsonDocument, Removal, Setting
 from skillsinc.exceptions import ConflictError
 from skillsinc.manifest import Manifest, OwnedBlock
 from skillsinc.models import Digest, EntryOutput, FileOutput
-from skillsinc.paths import destination_file, disk_path
+from skillsinc.paths import DiskSpelling, destination_file
 from skillsinc.plan import Action, Change
 
 UNMANAGED = "exists but is not managed by SkillSinc; review it, then rerun with --adopt"
@@ -43,7 +44,8 @@ class DestinationDiff:
         self._manifest = manifest
         self._adopt = adopt
         self._outside = outside
-        self._protect_edits = frozenset(path.casefold() for path in protect_edits)
+        self._protect_edits = protect_edits
+        self._disk = DiskSpelling()
         self._blocks = ManagedBlock()
         self._former: dict[str, list[str]] = defaultdict(list)
         self._changes: list[Change] = []
@@ -146,7 +148,7 @@ class DestinationDiff:
         matches = found == wanted and not self._mode_differs(output)
         action = (
             Action.TRACK
-            if matches and disk_path(self._root, path) == path
+            if matches and self._disk.path(self._root, path) == path
             else Action.UPDATE
         )
         self._add(action, output, found, note, former)
@@ -353,11 +355,9 @@ class DestinationDiff:
         """Block an overwrite of owned edits in a file a disabled item wrote to.
 
         ``protect_edits`` holds the paths disabled items would render to, so
-        edits elsewhere get the ordinary overwrite. Letter case is ignored,
-        since an item may have been renamed since it wrote the file.
+        edits elsewhere get the ordinary overwrite.
         """
-        protected = path.casefold() in self._protect_edits
-        if not protected and self._protect_edits != ALL_PATHS:
+        if not self._protected(path):
             return False
         self._errors.append(
             f"{where}: local edits would be overwritten while disabling resources"
@@ -376,7 +376,29 @@ class DestinationDiff:
             ConflictError: If ``other`` is no longer a plain file.
         """
         self._check_path(other)
-        return disk_path(self._root, path) == disk_path(self._root, other)
+        first = self._disk.path(self._root, path)
+        second = self._disk.path(self._root, other)
+        if first is None or second is None:
+            return not any(
+                os.path.lexists(destination_file(self._root, name))
+                for name in (path, other)
+            )
+        return first == second
+
+    def _protected(self, path: str) -> bool:
+        """Return True if ``protect_edits`` holds ``path`` in any spelling.
+
+        An item may have been renamed since it wrote the file. Another letter
+        case counts only where the disk ignores it.
+        """
+        if path in self._protect_edits or self._protect_edits == ALL_PATHS:
+            return True
+        spelled = self._disk.path(self._root, path)
+        return spelled is not None and any(
+            self._disk.path(self._root, other) == spelled
+            for other in self._protect_edits
+            if other.casefold() == path.casefold()
+        )
 
     def _add(
         self,

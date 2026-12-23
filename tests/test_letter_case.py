@@ -14,7 +14,7 @@ from skillsinc.applier import Applier
 from skillsinc.diff import DestinationDiff
 from skillsinc.manifest import Manifest, ManifestStore
 from skillsinc.models import Digest, FileOutput
-from skillsinc.paths import disk_path
+from skillsinc.paths import DiskSpelling
 from skillsinc.plan import Action, Change
 
 OLD, NEW = "Notes.md", "notes.md"
@@ -30,17 +30,26 @@ def ignores_case(folder: Path) -> bool:
         probe.unlink()
 
 
-def fold(monkeypatch: pytest.MonkeyPatch, spelled: Path, other: Path) -> None:
-    """Make ``other`` open ``spelled`` too, unlisted, as Windows and macOS do."""
-    if other.exists():
+def fold(monkeypatch: pytest.MonkeyPatch, spelled: Path, *others: Path) -> None:
+    """Make ``others`` open ``spelled`` too, unlisted, as Windows and macOS do."""
+    if others[0].exists():
         return
-    os.link(spelled, other)
+    for other in others:
+        os.link(spelled, other)
     entries = Path.iterdir
 
     def listed(folder: Path) -> Iterator[Path]:
-        return (entry for entry in entries(folder) if entry != other)
+        return (entry for entry in entries(folder) if entry not in others)
 
     monkeypatch.setattr(Path, "iterdir", listed)
+
+
+def link(path: Path, target: Path) -> None:
+    """Create a symbolic link, or skip where that needs a permission."""
+    try:
+        path.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        pytest.skip("needs permission to create links")
 
 
 class TestRespelledFile:
@@ -119,7 +128,7 @@ class TestRespelledFile:
     ) -> None:
         """Protection covers the edit under either spelling."""
         (tmp_path / OLD).write_bytes(b"edited")
-        fold(monkeypatch, tmp_path / OLD, tmp_path / NEW)
+        fold(monkeypatch, tmp_path / OLD, tmp_path / NEW, tmp_path / "NOTES.md")
 
         changes, errors = self.compare(tmp_path, protect=frozenset({protected}))
 
@@ -173,7 +182,7 @@ class TestRespelledFile:
         folder.mkdir()
         (folder / OLD).write_bytes(b"old")
         os.link(folder / OLD, folder / NEW)
-        (tmp_path / "sub").symlink_to(folder, target_is_directory=True)
+        link(tmp_path / "sub", folder)
         lstat, entries = Path.lstat, Path.iterdir
         monkeypatch.setattr(
             Path,
@@ -186,16 +195,65 @@ class TestRespelledFile:
             lambda path: (item for item in entries(path) if item.name != "sub"),
         )
 
-        same = disk_path(tmp_path, f"sub/{NEW}"), disk_path(tmp_path, f"Sub/{OLD}")
+        same = tuple(
+            DiskSpelling().path(tmp_path, path) for path in (f"sub/{NEW}", f"Sub/{OLD}")
+        )
 
         assert same == (f"Sub/{NEW}", f"Sub/{OLD}"), f"Got {same}"
 
+    def test_name_no_listing_shows_is_not_taken_over(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Two files whose folder opens under a short name stay two files."""
+        if ignores_case(tmp_path):
+            pytest.skip("needs a file system that tells the two names apart")
+        (tmp_path / OLD).write_bytes(b"old")
+        (tmp_path / NEW).write_bytes(b"mine")
+        monkeypatch.setattr(DiskSpelling, "path", lambda *_: None)
+
+        _, errors = self.compare(tmp_path)
+
+        assert len(errors) == 1, f"Expected one conflict, got {errors!r}"
+        assert "not managed by SkillSinc" in errors[0], f"Got {errors!r}"
+
+    def test_protection_minds_letter_case_where_the_disk_does(
+        self, tmp_path: Path
+    ) -> None:
+        """A disabled item's other file does not block this one."""
+        if ignores_case(tmp_path):
+            pytest.skip("needs a file system that tells the two names apart")
+        (tmp_path / NEW).write_bytes(b"edited")
+
+        changes, errors = self.compare(
+            tmp_path, protect=frozenset({OLD}), owned={NEW: Digest.of(b"old")}
+        )
+
+        assert errors == (), f"Expected no refusal, got {errors!r}"
+        assert [item.action for item in changes] == [Action.UPDATE], f"Got {changes!r}"
+
+    def test_folder_is_listed_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A renamed folder with many files must not take quadratic time."""
+        for number in range(20):
+            (tmp_path / f"{number}.txt").touch()
+        entries, listed = Path.iterdir, []
+
+        def count(folder: Path) -> Iterator[Path]:
+            listed.append(folder)
+            return entries(folder)
+
+        monkeypatch.setattr(Path, "iterdir", count)
+        disk = DiskSpelling()
+
+        for number in range(20):
+            disk.path(tmp_path, f"{number}.TXT")
+
+        assert listed == [tmp_path], f"Expected one listing, got {len(listed)}"
+
     def test_link_in_place_of_the_old_copy_blocks(self, tmp_path: Path) -> None:
         """A link is never written through or silently released."""
-        try:
-            (tmp_path / OLD).symlink_to(tmp_path / "nowhere")
-        except OSError:
-            pytest.skip("needs permission to create links")
+        link(tmp_path / OLD, tmp_path / "nowhere")
 
         _, errors = self.compare(tmp_path)
 
@@ -208,7 +266,7 @@ class TestRespelledFile:
         (tmp_path / "file").touch()
         root = tmp_path if path != "absent" else tmp_path / "gone"
 
-        assert disk_path(root, path) is None, f"Expected {path} to be absent"
+        assert DiskSpelling().path(root, path) is None, f"Expected {path} to be absent"
 
 
 class TestRespelledJourney:
@@ -272,7 +330,7 @@ class TestRespelledJourney:
         (tmp_path / "Pack/Guide.txt").touch()
         renamed: list[str] = []
         monkeypatch.setattr(
-            "skillsinc.applier.disk_name", lambda _, name: name.capitalize()
+            "skillsinc.applier.DiskSpelling.name", lambda *names: names[-1].capitalize()
         )
         monkeypatch.setattr(
             Path, "rename", lambda _, target: renamed.append(target.name)
