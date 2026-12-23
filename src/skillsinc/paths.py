@@ -132,6 +132,26 @@ class Environment:
         return self.state_directory / "remotes"
 
 
+def disk_name(folder: Path, name: str) -> str | None:
+    """Return how ``folder`` spells the entry that ``name`` opens, or None.
+
+    The spelling differs only on file systems that ignore letter case, such as
+    those of Windows and macOS.
+    """
+    names = [entry.name for entry in folder.iterdir()]
+    if name in names:
+        return name
+    return next(
+        (
+            other
+            for other in names
+            if other.casefold() == name.casefold()
+            and (folder / other).samefile(folder / name)
+        ),
+        None,
+    )
+
+
 def destination_file(root: Path, path: str) -> Path:
     """Return the file at destination-relative ``path``.
 

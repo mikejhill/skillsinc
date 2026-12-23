@@ -13,7 +13,7 @@ from pathlib import Path
 from skillsinc.exceptions import ConflictError
 from skillsinc.manifest import ManifestStore, Ownership
 from skillsinc.models import Digest
-from skillsinc.paths import destination_file
+from skillsinc.paths import destination_file, disk_name
 from skillsinc.plan import Action, Change, DestinationPlan, Plan
 
 logger = logging.getLogger(__name__)
@@ -164,14 +164,9 @@ class Applier:
                         )
                     journal.record(
                         tuple(
-                            Ownership(
-                                change.path,
-                                change.owned_digest,
-                                change.block,
-                                change.entry,
-                                change.created_file,
-                            )
+                            ownership
                             for change in step
+                            for ownership in self._ownership(change)
                         )
                     )
                     applied += len(step)
@@ -183,6 +178,20 @@ class Applier:
             else:
                 self._store.save(manifest)
         return DestinationResult(destination.name, applied)
+
+    @staticmethod
+    def _ownership(change: Change) -> tuple[Ownership, ...]:
+        """Return what ``change`` makes owned, and the old spellings it releases."""
+        return (
+            Ownership(
+                change.path,
+                change.owned_digest,
+                change.block,
+                change.entry,
+                change.created_file,
+            ),
+            *(Ownership(path, None) for path in change.respells),
+        )
 
     @staticmethod
     def _steps(changes: Sequence[Change]) -> list[tuple[Change, ...]]:
@@ -217,6 +226,8 @@ class Applier:
             target.unlink()
             self._prune(target.parent, root)
         else:
+            if change.respells:
+                self._respell(root, change.path)
             self._write(target, change)
 
     # Internals
@@ -228,6 +239,25 @@ class Applier:
         if current != expected:
             msg = "changed since the plan was made; run the sync again"
             raise ConflictError(msg)
+
+    @staticmethod
+    def _respell(root: Path, path: str) -> None:
+        """Rename whatever the disk spells in another letter case than ``path``.
+
+        A folder that is in use keeps its old spelling, which still opens it.
+        """
+        folder = root
+        for part in Path(path).parts:
+            wanted = folder / part
+            try:
+                name = disk_name(folder, part)
+                if name is not None and name != part:
+                    (folder / name).rename(wanted)
+            except FileNotFoundError:
+                return
+            except OSError as err:
+                logger.warning("%s: letter case not changed: %s", wanted, err)
+            folder = wanted
 
     @staticmethod
     def _write(target: Path, change: Change) -> None:
