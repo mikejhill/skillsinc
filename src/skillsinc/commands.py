@@ -522,7 +522,7 @@ class ScheduleCommand:
         if chosen.writes_log:
             log = self._environment.state_directory / "sync.log"
             argv += ["--log-file", str(log)]
-            if chosen.shows_output:
+            if chosen.echoes:
                 argv.append("--echo")
         if settings.config_path is not None:
             argv += ["--config", str(settings.config_path)]

@@ -157,7 +157,7 @@ class Backend(Protocol):
     title: str
     location: str
     writes_log: bool
-    shows_output: bool  # displays what a job prints, so a logged run echoes
+    echoes: bool  # logged jobs also print, for whatever captures their output
 
     def definition(self, job: Job) -> str:
         """Return the text that ``install`` registers."""
@@ -203,7 +203,7 @@ class TaskScheduler:
 
     title = "Windows Task Scheduler"
     writes_log = True
-    shows_output = False
+    echoes = True
     TASK: Final = "SkillSinc sync"
     NAMESPACE: Final = "http://schemas.microsoft.com/windows/2004/02/mit/task"
     _NOT_RUN: Final = {"267011": "not run yet", "267009": "running"}
@@ -353,7 +353,7 @@ class Launchd:
 
     title = "launchd"
     writes_log = True
-    shows_output = False
+    echoes = True
     LABEL: Final = "io.github.mikejhill.skillsinc"
     _EXIT: Final = re.compile(r"last exit code = (.+)")
 
@@ -431,7 +431,7 @@ class SystemdTimer:
 
     title = "systemd user timer"
     writes_log = False  # output goes to the journal
-    shows_output = False
+    echoes = False  # nothing to add: jobs without a log already print
     SERVICE: Final = "skillsinc.service"
     TIMER: Final = "skillsinc.timer"
 
@@ -545,7 +545,7 @@ class Cron:
 
     title = "cron"
     writes_log = True
-    shows_output = False  # cron mails whatever a job prints
+    echoes = False  # cron mails whatever a job prints
     MARK: Final = "# skillsinc schedule"
     location = "crontab"
 
@@ -634,7 +634,7 @@ class Hotkit:
 
     title = "Hotkit schedule"
     writes_log = True
-    shows_output = True
+    echoes = True
     MAXIMUM: Final = timedelta(days=24)  # Hotkit's longest `every`
     STARTUP_DELAY: Final = "30s"  # lets the network come up after login or wake
     _STAMP: Final = re.compile(r"(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)")

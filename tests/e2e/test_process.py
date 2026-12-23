@@ -447,7 +447,7 @@ class TestScheduling:
         code = cli.home / "code"
         argv = [*cli.command, "sync", "--log-file", str(log), "--echo"]
         # The delay lets `true` exit first, so the first write breaks
-        script = f"(sleep 0.3; {shlex.join(argv)}; echo $? >{code}) {redirect}"
+        script = f"(sleep 0.3; {shlex.join(argv)}; echo $? >code) {redirect}"
 
         subprocess.run(  # noqa: S602 - the test builds the script
             script, shell=True, check=False, cwd=cli.home, env=cli.environment
