@@ -1223,7 +1223,25 @@ class TestScheduleCommand:
         assert "`skillsinc schedule remove --scheduler hotkit`" in out.getvalue(), (
             f"Expected hints that name the scheduler: {out.getvalue()}"
         )
-        assert "--log-file" in config.read_text(encoding="utf-8"), "Expected a log"
+        text = config.read_text(encoding="utf-8")
+        assert "--log-file" in text, f"Expected a log in {text}"
+        assert "--echo" in text, f"Expected the report printed too in {text}"
+
+    @pytest.mark.parametrize(
+        "scheduler", ["task-scheduler", "launchd", "systemd", "cron"]
+    )
+    def test_other_schedulers_stay_silent(
+        self, environment: Environment, scheduler: str
+    ) -> None:
+        """Only Hotkit shows what a job prints; cron would mail it."""
+        windows = {**environment.variables, "USERNAME": "m"}
+        out = io.StringIO()
+
+        self.command(replace(environment, variables=windows)).run(
+            settings(scheduler=scheduler, dry_run=True), out
+        )
+
+        assert "--echo" not in out.getvalue(), f"Expected no echo: {out.getvalue()}"
 
     def test_dry_run_registers_nothing(self, environment: Environment) -> None:
         """--dry-run prints the definition and runs no scheduler command."""

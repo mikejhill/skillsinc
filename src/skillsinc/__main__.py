@@ -7,7 +7,7 @@ import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final, TextIO
+from typing import Final, TextIO, cast
 
 from skillsinc.cli import CommandLine
 from skillsinc.commands import (
@@ -19,6 +19,7 @@ from skillsinc.commands import (
     ScheduleCommand,
     StatusCommand,
 )
+from skillsinc.echo import Echo, EchoedLog
 from skillsinc.exceptions import AppError, ConfigurationError
 from skillsinc.importer import McpImporter
 from skillsinc.paths import Environment
@@ -75,7 +76,10 @@ class Application:
         return self._guarded(settings)
 
     def _run_logged(self, settings: PlanSettings, path: Path) -> int:
-        """Run with the report and diagnostics appended to ``path``."""
+        """Run with the report and diagnostics appended to ``path``.
+
+        With ``echo`` both are also printed, as a run without a log prints them.
+        """
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.is_file() and path.stat().st_size > LOG_ROTATE_BYTES:
             path.replace(path.with_name(f"{path.name}.1"))
@@ -86,6 +90,9 @@ class Application:
             log.write(f"--- {started} skillsinc {command}\n")
             self._out = log
             self._configure_logging(settings.log_level, log)
+            if settings.echo:
+                self._out = cast("TextIO", EchoedLog(log, Echo(out)))
+                self._echo_logging(sys.stderr)
             try:
                 return self._guarded(settings)
             finally:
@@ -165,6 +172,14 @@ class Application:
             stream=stream or sys.stderr,
             force=True,
         )
+
+    @staticmethod
+    def _echo_logging(stream: TextIO | None) -> None:
+        """Also print diagnostics to ``stream``."""
+        root = logging.getLogger()
+        handler = logging.StreamHandler(Echo(stream))
+        handler.setFormatter(root.handlers[0].formatter)
+        root.addHandler(handler)
 
 
 if __name__ == "__main__":

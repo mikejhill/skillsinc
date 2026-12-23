@@ -225,6 +225,27 @@ class TestApplication:
         assert isinstance(handler, logging.StreamHandler), "Expected a stream handler"
         assert handler.stream is sys.stderr, "Expected logging restored to stderr"
 
+    def test_echo_prints_what_the_log_receives(
+        self, sandbox: Sandbox, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """--echo prints the report and errors besides logging them."""
+        log = sandbox.environment.state_directory / "sync.log"
+
+        failed = sandbox.run("plan", "--log-file", str(log), "--echo")
+        errors = capsys.readouterr().err
+        sandbox.configure()
+        status, report = sandbox.run("sync", "--log-file", str(log), "--echo")
+
+        text = log.read_text(encoding="utf-8")
+        assert failed == (2, ""), f"Expected errors off stdout, got {failed}"
+        assert errors.startswith("ERROR:"), f"Expected the error, got {errors!r}"
+        assert errors in text, f"Expected {errors!r} logged once in {text}"
+        assert status == 0, f"Expected success, got {status}"
+        assert report, "Expected the report printed"
+        assert text.endswith(f"skillsinc sync\n{report}"), (
+            f"Expected {report!r} logged under its header in {text}"
+        )
+
     def test_large_log_file_is_rotated(self, sandbox: Sandbox) -> None:
         """A log over 1 MiB moves to <name>.1 before the run appends."""
         log = sandbox.environment.state_directory / "sync.log"

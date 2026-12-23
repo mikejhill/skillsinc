@@ -157,7 +157,7 @@ A `files` destination receives only `files/<name>` items and copied plugins, at 
 | `skillsinc schedule`   | `install`, `remove`, or show `status` of a scheduled sync |
 | `skillsinc tray`       | Run as a tray app that syncs on its own schedule          |
 
-`plan` and `sync` accept `--profile NAME` ([sync profiles](docs/guides/configuration.md#profiles): one config, a different segment per machine), `--destination NAME` (repeatable), `--adopt`, `--json`, `--verbose`, `--log-file PATH`, `--config PATH`, and `--user`. Inside a project with `.config/skillsinc/config.json`, they use that file. Exit codes: `0` success, `1` a destination was blocked or failed, `2` configuration or usage error, `130` interrupted.
+`plan` and `sync` accept `--profile NAME` ([sync profiles](docs/guides/configuration.md#profiles): one config, a different segment per machine), `--destination NAME` (repeatable), `--adopt`, `--json`, `--verbose`, `--log-file PATH`, `--echo`, `--config PATH`, and `--user`. Inside a project with `.config/skillsinc/config.json`, they use that file. Exit codes: `0` success, `1` a destination was blocked or failed, `2` configuration or usage error, `130` interrupted.
 
 ## Editing, recovery, and uninstalling
 

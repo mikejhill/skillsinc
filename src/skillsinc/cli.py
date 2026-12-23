@@ -90,6 +90,7 @@ class CommandLine:
             verbose=bool(args.verbose),
             log_level=log_level,
             log_file=Path(args.log_file) if args.log_file else None,
+            echo=bool(args.echo),
             profiles=profiles,
             trigger=Trigger(getattr(args, "trigger", Trigger.MANUAL.value)),
         )
@@ -233,6 +234,11 @@ class CommandLine:
                 metavar="PATH",
                 help="append the report and diagnostics to PATH instead of"
                 " printing them",
+            )
+            command.add_argument(
+                "--echo",
+                action="store_true",
+                help="with --log-file, also print the report and diagnostics",
             )
             if name == "sync":
                 command.add_argument(

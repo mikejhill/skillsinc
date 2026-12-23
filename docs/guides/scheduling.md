@@ -55,7 +55,8 @@ skillsinc schedule status --scheduler hotkit
 
 - `install` adds or replaces one entry in the `schedules` array of Hotkit's `config.json` (`HOTKIT_CONFIG_DIR`, else `XDG_CONFIG_HOME\hotkit`, else `~\.config\hotkit`), keeping comments and everything else. Hotkit reloads the file by itself.
 - The entry is named `SkillSinc sync (<COMPUTERNAME>)` and limited to this PC with `machines`, so a config folder shared between PCs gets one entry per PC, and each machine's `install`, `status`, and `remove` touch only its own.
-- It runs `pythonw.exe -P -m skillsinc sync --log-file …` hidden with `run.wait`: every interval (at most 24 days), and 30 seconds after Hotkit starts or the PC wakes. Hotkit skips a trigger while the previous run is still going, and shows a non-zero exit as a failed run. Use *Run Now* in the Schedules window to run it immediately.
+- It runs `pythonw.exe -P -m skillsinc sync --log-file … --echo` hidden with `run.wait`: every interval (at most 24 days), and 30 seconds after Hotkit starts or the PC wakes. Hotkit skips a trigger while the previous run is still going, and shows a non-zero exit as a failed run. Use *Run Now* in the Schedules window to run it immediately.
+- `--echo` makes each run print its report as well as log it ([decision 0040](../decisions/0040-echo-logged-runs.md)), so a Hotkit version that captures program output shows it in the Schedules window. An entry installed before SkillSinc had `--echo` only logs; run `install` again to add it.
 - Runs happen only while Hotkit is running, and see Hotkit's environment, so save variables as user variables, as for Task Scheduler.
 
 ### Environment
