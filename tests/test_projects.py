@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -121,6 +122,17 @@ class TestDiscovery:
         result = replace(environment, cwd=nested).project_config()
 
         assert result is None, f"Expected no project above the home, got {result}"
+
+    def test_tests_never_find_a_configuration_outside_their_folder(
+        self, environment: Environment
+    ) -> None:
+        """The suite must not sync the configuration of whoever runs it."""
+        with tempfile.TemporaryDirectory() as outside:
+            write_project_config(Path(outside), {}, source="lib")
+
+            result = replace(environment, cwd=Path(outside)).config_file()
+
+        assert result == environment.default_config_file, f"Got {result}"
 
     def test_xdg_config_home_inside_a_project_is_still_the_user_file(
         self, tmp_path: Path

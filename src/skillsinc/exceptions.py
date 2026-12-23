@@ -15,6 +15,10 @@ class SourceError(AppError):
     """A source library could not be read completely."""
 
 
+class RelocatedPluginError(SourceError):
+    """A plugin's manifest moves components out of the folders SkillSinc reads."""
+
+
 class FrontmatterError(AppError):
     """A document's frontmatter is not a YAML mapping of plain values."""
 

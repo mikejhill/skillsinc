@@ -126,8 +126,11 @@ class Applier:
         manifest = self._store.load(destination.name, destination.path)
         if plan.retired and manifest.empty:
             self._store.remove(destination.name)
-        elif config and manifest.config != config:
-            manifest.config = config
+            return
+        before = (manifest.config, manifest.folders)
+        manifest.config = config or manifest.config
+        manifest.folders = list(plan.folders)
+        if (manifest.config, manifest.folders) != before:
             self._store.save(manifest)
 
     def _apply_destination(
@@ -143,6 +146,10 @@ class Applier:
         manifest = self._store.load(destination.name, destination.path)
         if config:
             manifest.config = config
+        if not set(plan.folders) <= set(manifest.folders):
+            # The journal records files only, so an interrupted run needs these
+            manifest.folders = sorted({*manifest.folders, *plan.folders})
+            self._store.save(manifest)
         applied = 0
         try:
             with self._store.journal(manifest) as journal:
@@ -168,6 +175,8 @@ class Applier:
                         )
                     )
                     applied += len(step)
+            # Until every change is applied, a former plugin's files may remain
+            manifest.folders = list(plan.folders)
         finally:
             if plan.retired and manifest.empty:
                 self._store.remove(destination.name)

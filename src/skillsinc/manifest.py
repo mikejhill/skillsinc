@@ -44,6 +44,8 @@ class Manifest:
     files: dict[str, str] = field(default_factory=dict)
     blocks: dict[str, OwnedBlock] = field(default_factory=dict)
     entries: dict[str, OwnedEntries] = field(default_factory=dict)
+    folders: list[str] = field(default_factory=list)
+    """Folders among ``files`` that hold a copied plugin, sorted."""
     config: str = ""
     """The configuration file that last synced this destination, if recorded."""
 
@@ -51,6 +53,10 @@ class Manifest:
     def empty(self) -> bool:
         """Return True if SkillSinc owns nothing in this destination."""
         return not (self.files or self.blocks or self.entries)
+
+    def inside(self, folder: str) -> list[str]:
+        """Return the owned files in ``folder``."""
+        return [path for path in self.files if path.startswith(f"{folder}/")]
 
     def to_json(self) -> str:
         """Serialize to stable, human-readable JSON."""
@@ -61,6 +67,8 @@ class Manifest:
         }
         if self.config:
             data["config"] = self.config
+        if self.folders:
+            data["folders"] = self.folders
         data |= {
             "files": dict(sorted(self.files.items())),
             "blocks": {
@@ -349,6 +357,10 @@ class ManifestStore:
         if not all(isinstance(value, dict) for value in (files, blocks, entries)):
             msg = "files, blocks, and entries must be objects"
             raise TypeError(msg)
+        folders = data.get("folders", [])
+        if not isinstance(folders, list):
+            msg = "folders must be a list"
+            raise TypeError(msg)
         config = data.get("config", "")
         if not isinstance(config, str):
             msg = "config must be a string"
@@ -357,6 +369,7 @@ class ManifestStore:
             destination=destination,
             root=str(data["root"]),
             config=config,
+            folders=[str(folder) for folder in folders],
             files={str(path): str(digest) for path, digest in files.items()},
             blocks={
                 str(path): OwnedBlock(str(entry["digest"]), bool(entry["created_file"]))

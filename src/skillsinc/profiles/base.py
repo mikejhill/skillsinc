@@ -6,7 +6,7 @@ import itertools
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import ClassVar, Final
 
@@ -46,6 +46,10 @@ SERVER_TIMEOUTS: Final = ("startupTimeoutSec", "toolTimeoutSec")
 FILES_HINT: Final = (
     "route files items to a destination with the files profile, which copies"
     " them to its path"
+)
+PLUGIN_HINT: Final = (
+    'expand it with "plugins": "expand", or copy it to a files destination and'
+    " point the harness at that folder"
 )
 LOCAL_TYPES: Final = frozenset({"stdio", "local"})
 REMOTE_TYPES: Final = frozenset({"http", "sse"})
@@ -208,6 +212,12 @@ class Profile(ABC):
                 for asset in item.assets
             )
         )
+
+    @classmethod
+    def copy_plugin(cls, item: Customization, directory: str = "") -> Rendering:
+        """Copy a plugin's folder to ``<directory>/<plugin>``, owned by it alone."""
+        folder = f"{directory}/{item.name}" if directory else item.name
+        return replace(cls.copy_files(item, directory), folder=folder)
 
     @staticmethod
     def copy_file(item: Customization, path: str) -> Rendering:
@@ -426,9 +436,12 @@ class Profile(ABC):
     def refuse_kind(cls, item: Customization, hint: str = "") -> Rendering:
         """Return the standard refusal for a kind this profile cannot hold.
 
-        A ``files`` item always gets the hint to use a files destination.
+        A ``files`` item always gets the hint to use a files destination, and a
+        copied plugin the ways to deliver it instead.
         """
         if item.kind is Kind.FILES and not hint:
             hint = FILES_HINT
+        if item.kind is Kind.PLUGIN and not hint:
+            hint = PLUGIN_HINT
         reason = f"the {cls.name} profile has no location for {item.kind}"
         return Rendering.refuse(f"{reason}; {hint}" if hint else reason)

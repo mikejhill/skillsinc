@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import errno
+import json
 import logging
 import os
+import posixpath
 import re
 import stat
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -21,9 +24,13 @@ from skillsinc.apm import (
     ApmServer,
     package_files,
 )
-from skillsinc.config import SourceConfig
+from skillsinc.config import SourceConfig, creatable
 from skillsinc.entries import JsonDocument
-from skillsinc.exceptions import FrontmatterError, SourceError
+from skillsinc.exceptions import (
+    FrontmatterError,
+    RelocatedPluginError,
+    SourceError,
+)
 from skillsinc.frontmatter import FrontmatterCodec
 from skillsinc.models import (
     Asset,
@@ -93,6 +100,33 @@ APM_KINDS: Final = (Kind.SKILL, Kind.INSTRUCTION, Kind.AGENT, Kind.PROMPT)
 APM_LAYOUT: Final = {kind: f"{APM_ROOT}/{kind.value}" for kind in Kind}
 APM_FILES: Final = frozenset({MANIFEST, LOCKFILE})
 APM_PLUGIN: Final = "plugin.json"
+
+# Agent Plugins, the open format (https://agent-plugins.org, decision 0039)
+PORTABLE_MANIFEST: Final = "plugin.json"
+PORTABLE_SCHEMA: Final = "https://agent-plugins.org/schemas/1."
+PORTABLE_SERVERS: Final = "mcp.json"
+PORTABLE_TRANSPORT: Final = "streamable-http"
+PORTABLE_VARIABLE: Final = re.compile(
+    r"\$(?:\{PLUGIN_(?:ROOT|DATA)\}|PLUGIN_(?:ROOT|DATA)\b)"
+)
+
+# Copied plugins (decision 0039): any of these marks a folder as a plugin
+PLUGIN_MANIFESTS: Final = (
+    PORTABLE_MANIFEST,
+    ".claude-plugin/plugin.json",
+    ".codex-plugin/plugin.json",
+    ".cursor-plugin/plugin.json",
+    ".plugin/plugin.json",
+    ".github/plugin/plugin.json",
+)
+PLUGIN_SERVER_FILES: Final = (PLUGIN_SERVERS, PORTABLE_SERVERS)
+ABSENT_ERRORS: Final = frozenset({errno.ENOENT, errno.ENOTDIR})
+"""What a missing path reports; a link that loops is an error, not an absence."""
+JSON_ESCAPE: Final = re.compile(r"\\u([0-9a-fA-F]{4})")
+# How a manifest may start a path inside its own plugin
+PLUGIN_ROOT_PREFIX: Final = re.compile(r"^\$\{\w*PLUGIN_ROOT\}/+")
+# Copied even though the default ``exclude`` drops hidden names
+PLUGIN_ESSENTIAL: Final = (*PLUGIN_MANIFESTS, PLUGIN_SERVERS, *sorted(PLUGIN_HIDDEN))
 
 
 class SourceReader:
@@ -180,11 +214,13 @@ class SourceReader:
         """Read a SkillSinc library: one directory per kind, plus plugins."""
         items: list[Customization] = []
         for kind in Kind:
+            if kind is Kind.PLUGIN:
+                continue
             directory = source.path / source.layout[kind]
-            if directory.is_dir():
+            if _probe(directory, folder=True):
                 items.extend(self._kind(source, kind, directory))
         plugins = source.path / source.plugins
-        if plugins.is_dir():
+        if _probe(plugins, folder=True):
             items.extend(self._plugins(source, plugins))
         return items
 
@@ -215,7 +251,7 @@ class SourceReader:
         """
         path = source.path / MANIFEST
         try:
-            manifest = ApmManifest.load(path) if path.is_file() else None
+            manifest = ApmManifest.load(path) if _probe(path, folder=False) else None
             items = self._apm_primitives(source, manifest)
         except SourceError as err:
             msg = f"source '{source.name}': {err}"
@@ -364,8 +400,8 @@ class SourceReader:
         items: list[Customization] = []
         for path in sorted(directory.iterdir()):
             if (
-                not path.is_file()
-                or self._excluded(source, path.name)
+                self._excluded(source, path.name)
+                or not _probe(path, folder=False)
                 or path.suffix != ".json"
             ):
                 continue
@@ -497,9 +533,9 @@ class SourceReader:
         """Read every ``<name>/SKILL.md`` package under ``directory``."""
         items: list[Customization] = []
         for package in sorted(directory.iterdir()):
-            if not package.is_dir() or self._excluded(source, package.name):
+            if self._excluded(source, package.name) or not _probe(package, folder=True):
                 continue
-            if bundled and not (package / "SKILL.md").is_file():
+            if bundled and not _probe(package / "SKILL.md", folder=False):
                 # An APM skill bundle may keep shared folders beside its skills
                 continue
             try:
@@ -532,7 +568,7 @@ class SourceReader:
         """
         name = self._name(name or package.name, package)
         entry = package / "SKILL.md"
-        if not entry.is_file():
+        if not _probe(entry, folder=False):
             msg = f"skill directory has no SKILL.md: {package}"
             raise SourceError(msg)
         document = self._parse(entry)
@@ -570,7 +606,7 @@ class SourceReader:
         else:
             paths = sorted(directory.iterdir())
         for path in paths:
-            if not path.is_file() or self._excluded(source, path.name):
+            if self._excluded(source, path.name) or not _probe(path, folder=False):
                 continue
             stem = self._stem(path.name, SUFFIXES[kind])
             if stem is None:
@@ -658,8 +694,8 @@ class SourceReader:
         items: list[Customization] = []
         for path in sorted(directory.iterdir()):
             if (
-                not path.is_file()
-                or self._excluded(source, path.name)
+                self._excluded(source, path.name)
+                or not _probe(path, folder=False)
                 or path.suffix != ".json"
             ):
                 continue
@@ -699,8 +735,8 @@ class SourceReader:
         items: list[Customization] = []
         for path in sorted(directory.iterdir()):
             if (
-                not path.is_file()
-                or self._excluded(source, path.name)
+                self._excluded(source, path.name)
+                or not _probe(path, folder=False)
                 or path.suffix != ".md"
             ):
                 continue
@@ -769,10 +805,10 @@ class SourceReader:
         return list(items.values())
 
     def _plugins(self, source: SourceConfig, directory: Path) -> list[Customization]:
-        """Expand each ``<plugin>/`` into skills, agents, prompts, and MCP servers."""
+        """Read each ``<plugin>/`` folder's items."""
         items: list[Customization] = []
         for root in sorted(directory.iterdir()):
-            if not root.is_dir() or self._excluded(source, root.name):
+            if self._excluded(source, root.name) or not _probe(root, folder=True):
                 continue
             items.extend(self._plugin(source, root, self._name(root.name, root)))
         return items
@@ -784,38 +820,119 @@ class SourceReader:
         plugin: str,
         manifest: Path | None = None,
     ) -> list[Customization]:
-        """Expand one plugin into skills, agents, prompts, and MCP servers.
+        """Read one plugin: its expanded items, and its folder if a route copies it.
 
         ``manifest`` is the plugin manifest, ``.claude-plugin/plugin.json``
         unless an APM package keeps it at its root.
+
+        Raises:
+            SourceError: If the plugin cannot be read unambiguously. One that
+                only relocates components can still be copied.
         """
-        known = frozenset() if manifest is None else frozenset({APM_PLUGIN, *APM_FILES})
-        unsynced = self._manifest(
-            plugin, manifest or root / PLUGIN_MANIFEST / APM_PLUGIN
+        if not source.copies:
+            return self._expanded(source, root, plugin, manifest)
+        folder = self._folder(source, root, plugin)
+        try:
+            return [folder, *self._expanded(source, root, plugin, manifest)]
+        except RelocatedPluginError as err:
+            return [replace(folder, unexpanded=str(err))]
+
+    def _folder(self, source: SourceConfig, root: Path, plugin: str) -> Customization:
+        """Return a plugin's whole folder as one item, kept byte for byte.
+
+        The source's ``exclude`` patterns apply, except to the hidden files a
+        harness needs to load the plugin at all.
+        """
+        assets = {asset.path: asset for asset in self._assets(source, root, entry=None)}
+        for path in PLUGIN_ESSENTIAL:
+            if path not in assets and _probe(root / path, folder=False):
+                # Windows and macOS also find ``Plugin.json`` by this name
+                for other in [key for key in assets if key.casefold() == path]:
+                    del assets[other]
+                assets[path] = self._asset(root / path, path)
+        return Customization(
+            Kind.PLUGIN,
+            plugin,
+            source.name,
+            UNREADABLE,
+            plugin,
+            tuple(
+                replace(asset, path=f"{plugin}/{path}")
+                for path, asset in sorted(assets.items())
+            ),
+            plugin=plugin,
+            refusal=self._folder_refusal(source, plugin, assets),
         )
-        unsynced.extend(self._unsynced(source, root, known))
+
+    def _folder_refusal(
+        self, source: SourceConfig, plugin: str, assets: Mapping[str, Asset]
+    ) -> str | None:
+        """Return why a plugin's folder cannot be copied, or None if it can.
+
+        File names are compared ignoring letter case, as some harness's file
+        system may, so an odd spelling cannot slip past a check.
+        """
+        if not creatable(plugin):
+            return "has a name Windows cannot use for a folder; rename the plugin"
+        manifests = [path for path in assets if path.casefold() in PLUGIN_MANIFESTS]
+        if not manifests:
+            return (
+                "has no plugin manifest (such as .claude-plugin/plugin.json or"
+                " plugin.json), so no harness would load the copied folder"
+            )
+        contents = {path: _lenient(assets[path].content) for path in manifests}
+        named = {
+            posixpath.normpath(
+                PLUGIN_ROOT_PREFIX.sub("", name.replace("\\", "/"))
+            ).casefold()
+            for data in contents.values()
+            for name in _texts(data.get("mcpServers"))
+        }
+        servers = [
+            path for path in assets if path.casefold() in {*PLUGIN_SERVER_FILES, *named}
+        ]
+        contents.update((path, _lenient(assets[path].content)) for path in servers)
+        for path, data in contents.items():
+            if SecretStore.references(data):
+                return (
+                    f"uses ${{secret:NAME}} in {path}, which SkillSinc fills in"
+                    ' only for expanded plugins; use "plugins": "expand"'
+                )
+            if (
+                source.format == "apm"
+                and not source.mcp
+                and (path in servers or "mcpServers" in data)
+            ):
+                return self._mcp_off(source)
+        return None
+
+    def _expanded(
+        self, source: SourceConfig, root: Path, plugin: str, manifest: Path | None
+    ) -> list[Customization]:
+        """Expand one plugin into skills, agents, prompts, and MCP servers.
+
+        A root ``plugin.json`` in the open Agent Plugins format is read as a
+        manifest too, and its servers come from ``mcp.json``.
+        """
+        portable = self._portable(root)
+        unsynced = self._unsynced_parts(source, root, plugin, manifest)
         expanded: list[Customization] = []
         for kind, part in PLUGIN_PARTS.items():
             folder = root / part
-            if not folder.is_dir():
+            if not _probe(folder, folder=True):
                 continue
             if kind is Kind.SKILL:
-                expanded.extend(self._skills(source, folder))
+                expanded.extend(self._skills(source, folder, bundled=portable))
             else:
                 expanded.extend(self._documents(source, kind, folder))
                 unsynced.extend(
                     f"{part}/{path.name}/"
                     for path in sorted(folder.iterdir(), key=lambda path: path.name)
-                    if path.is_dir() and not self._excluded(source, path.name)
+                    if not self._excluded(source, path.name)
+                    and _probe(path, folder=True)
                 )
-        servers = root / PLUGIN_SERVERS
-        if servers.is_file():
-            if source.format != "apm" or source.mcp:
-                expanded.extend(self._plugin_servers(source, servers))
-            else:
-                # Never parsed, so a broken server file cannot block the plugin
-                expanded.extend(self._plugin_server_names(source, servers))
-        if not expanded:
+        expanded.extend(self._plugin_mcp(source, root, unsynced, portable=portable))
+        if not expanded and not source.copies:
             logger.warning("plugin '%s' has nothing SkillSinc can sync", plugin)
         losses: tuple[str, ...] = ()
         if unsynced:
@@ -826,19 +943,84 @@ class SourceReader:
                 item,
                 plugin=plugin,
                 losses=(*item.losses, *losses),
-                refusal=item.refusal or self._plugin_refusal(item),
+                refusal=item.refusal or self._plugin_refusal(item, portable=portable),
             )
             for item in expanded
         ]
 
-    def _plugin_servers(self, source: SourceConfig, path: Path) -> list[Customization]:
-        """Read a plugin's ``.mcp.json``: an ``mcpServers`` map, or the bare map."""
+    def _unsynced_parts(
+        self, source: SourceConfig, root: Path, plugin: str, manifest: Path | None
+    ) -> list[str]:
+        """Check a plugin's manifests; return the keys and files no kind carries."""
+        known = frozenset() if manifest is None else frozenset({APM_PLUGIN, *APM_FILES})
+        own = manifest or root / PLUGIN_MANIFEST / APM_PLUGIN
+        if not self._portable(root):
+            return [
+                *self._manifest(plugin, own),
+                *self._unsynced(source, root, known),
+            ]
+        portable = root / PORTABLE_MANIFEST
+        known |= {PORTABLE_MANIFEST, PORTABLE_SERVERS}
+        return [
+            *(self._manifest(plugin, own) if own != portable else ()),
+            *self._manifest(plugin, portable, portable=True),
+            *self._unsynced(source, root, known),
+        ]
+
+    def _plugin_mcp(
+        self, source: SourceConfig, root: Path, unsynced: list[str], *, portable: bool
+    ) -> list[Customization]:
+        """Read a plugin's MCP servers, adding a file it ignores to ``unsynced``."""
+        servers = root / PLUGIN_SERVERS
+        open_servers = root / PORTABLE_SERVERS
+        if portable and _probe(open_servers, folder=False):
+            # The open format's servers win; a vendor copy may repeat them
+            names = self._server_names(open_servers)
+            if (
+                _probe(servers, folder=False)
+                and not self._server_names(servers) <= names
+            ):
+                unsynced.append(PLUGIN_SERVERS)
+            servers = open_servers
+        if not _probe(servers, folder=False):
+            return []
+        if source.format != "apm" or source.mcp:
+            return self._plugin_servers(source, servers, portable=portable)
+        # Never parsed, so a broken server file cannot block the plugin
+        return self._plugin_server_names(source, servers)
+
+    @staticmethod
+    def _portable(root: Path) -> bool:
+        """Return True if ``root`` has an Agent Plugins 1.x ``plugin.json``.
+
+        Copilot CLI keeps its own manifest at the same path, so only the
+        declared schema tells the open format apart.
+        """
+        path = root / PORTABLE_MANIFEST
+        if not _probe(path, folder=False):
+            return False
+        try:
+            schema = JsonDocument.load(path.read_bytes()).get("$schema")
+        except (UnicodeDecodeError, ValueError):
+            return False
+        return isinstance(schema, str) and schema.startswith(PORTABLE_SCHEMA)
+
+    def _plugin_servers(
+        self, source: SourceConfig, path: Path, *, portable: bool
+    ) -> list[Customization]:
+        """Read a plugin's server file: an ``mcpServers`` map, or the bare map.
+
+        The open format's ``mcp.json`` always has the ``mcpServers`` key.
+        ``portable`` says the plugin itself is in the open format, where
+        ``${PLUGIN_ROOT}`` names its folder in either file.
+        """
+        open_file = path.name == PORTABLE_SERVERS
         try:
             loaded = JsonDocument.load(path.read_bytes())
         except (UnicodeDecodeError, ValueError) as err:
             msg = f"{path}: invalid MCP server file ({err})"
             raise SourceError(msg) from err
-        servers: JsonValue = loaded.get("mcpServers", loaded)
+        servers: JsonValue = loaded.get("mcpServers", None if open_file else loaded)
         if not isinstance(servers, dict):
             msg = f"{path}: 'mcpServers' must be a JSON object"
             raise SourceError(msg)
@@ -849,7 +1031,11 @@ class SourceReader:
                 if not isinstance(written, dict):
                     msg = f"{path}: MCP server '{name}' must be a JSON object"
                     raise SourceError(msg)  # noqa: TRY301 — recorded per item below
-                refusal, server = self._apm_variables(source, written)
+                refusal, server = None, written
+                if not (portable and PORTABLE_VARIABLE.search(json.dumps(written))):
+                    refusal, server = self._apm_variables(source, written)
+                if open_file and refusal is None:
+                    refusal, server = self._portable_server(server, path.parent)
                 if refusal is not None:
                     items.append(
                         Customization(
@@ -877,6 +1063,38 @@ class SourceReader:
         return items
 
     @staticmethod
+    def _portable_server(
+        server: dict[str, JsonValue], root: Path
+    ) -> tuple[str | None, dict[str, JsonValue]]:
+        """Map an Agent Plugins server onto the library MCP shape.
+
+        Return a refusal instead if it runs a file from the plugin's folder.
+        """
+        files = package_files(
+            [text for key in ("command", "args") for text in _texts(server.get(key))],
+            (root,),
+        )
+        if files:
+            reason = (
+                f"runs {', '.join(files)} from inside its plugin, which is not"
+                ' copied when the plugin is expanded; use "plugins": "copy"'
+            )
+            return reason, server
+        if server.get("type") == PORTABLE_TRANSPORT:
+            return None, {**server, "type": "http"}
+        return None, server
+
+    @staticmethod
+    def _server_names(path: Path) -> frozenset[str]:
+        """Return the servers a plugin's server file names; none if unreadable."""
+        try:
+            loaded = JsonDocument.load(path.read_bytes())
+        except (UnicodeDecodeError, ValueError):
+            return frozenset[str]()
+        servers = loaded.get("mcpServers", loaded)
+        return frozenset[str](servers if isinstance(servers, dict) else ())
+
+    @staticmethod
     def _apm_variables(
         source: SourceConfig, server: dict[str, JsonValue]
     ) -> tuple[str | None, dict[str, JsonValue]]:
@@ -889,12 +1107,6 @@ class SourceReader:
         self, source: SourceConfig, path: Path
     ) -> list[Customization]:
         """Return a skipped placeholder per server a disabled ``.mcp.json`` names."""
-        try:
-            loaded = JsonDocument.load(path.read_bytes())
-        except (UnicodeDecodeError, ValueError):
-            return []
-        servers = loaded.get("mcpServers", loaded)
-        names = sorted(servers) if isinstance(servers, dict) else []
         return [
             Customization(
                 Kind.MCP,
@@ -904,7 +1116,7 @@ class SourceReader:
                 f"{name}.json",
                 refusal=self._mcp_off(source),
             )
-            for name in names
+            for name in sorted(self._server_names(path))
             if valid_name(name)
         ]
 
@@ -1030,14 +1242,18 @@ class SourceReader:
                 raise SourceError(msg)
 
     @staticmethod
-    def _manifest(plugin: str, path: Path) -> list[str]:
-        """Check the optional manifest; return the keys SkillSinc does not sync.
+    def _manifest(plugin: str, path: Path, *, portable: bool = False) -> list[str]:
+        """Check an optional manifest; return the keys SkillSinc does not sync.
+
+        The open format fixes where components live, so a key that would move
+        them has no effect there and is only reported.
 
         Raises:
-            SourceError: If the manifest is invalid, names another plugin, or
-                moves components out of their standard folders.
+            SourceError: If the manifest is invalid or names another plugin.
+            RelocatedPluginError: If it moves components out of their
+                standard folders.
         """
-        if not path.is_file():
+        if not _probe(path, folder=False):
             return []
         try:
             manifest = JsonDocument.load(path.read_bytes())
@@ -1052,12 +1268,12 @@ class SourceReader:
             )
             raise SourceError(msg)
         relocated = [key for key in PLUGIN_RELOCATING if key in manifest]
-        if relocated:
+        if relocated and not portable:
             msg = (
                 f"{path}: SkillSinc reads only the standard plugin layout;"
                 f" move {', '.join(relocated)} into their default folders"
             )
-            raise SourceError(msg)
+            raise RelocatedPluginError(msg)
         return [f"manifest key {key}" for key in manifest if key not in PLUGIN_METADATA]
 
     def _unsynced(
@@ -1074,7 +1290,7 @@ class SourceReader:
                 continue
             if self._excluded(source, name) and name not in PLUGIN_HIDDEN:
                 continue
-            if path.is_dir():
+            if _probe(path, folder=True):
                 found.append(f"{name}/")
             elif name == "SKILL.md" or not (
                 name.endswith(".md") or name.startswith("LICENSE")
@@ -1083,20 +1299,21 @@ class SourceReader:
         return found
 
     @staticmethod
-    def _plugin_refusal(item: Customization) -> str | None:
+    def _plugin_refusal(item: Customization, *, portable: bool) -> str | None:
         """Refuse items whose files rely on variables only an installed plugin resolves.
 
         Skill assets are scanned too: a script copied out of the plugin would
-        find nothing at ``${CLAUDE_PLUGIN_ROOT}``.
+        find nothing at ``${CLAUDE_PLUGIN_ROOT}``. ``portable`` also looks for
+        the open format's ``${PLUGIN_ROOT}`` and ``${PLUGIN_DATA}``.
         """
+        patterns = (PLUGIN_VARIABLE, *((PORTABLE_VARIABLE,) if portable else ()))
         contents = [item.document.raw, *(asset.content for asset in item.assets)]
         found = sorted(
             {
                 match.group(0)
                 for content in contents
-                for match in PLUGIN_VARIABLE.finditer(
-                    content.decode("utf-8", errors="replace")
-                )
+                for pattern in patterns
+                for match in pattern.finditer(content.decode("utf-8", errors="replace"))
             }
         )
         if not found:
@@ -1239,9 +1456,29 @@ def _probe(path: Path, *, folder: bool) -> bool:
     """
     try:
         mode = path.stat().st_mode
-    except (FileNotFoundError, NotADirectoryError):
-        return False
+    except OSError as err:
+        if err.errno in ABSENT_ERRORS:
+            return False
+        raise
     return stat.S_ISDIR(mode) if folder else stat.S_ISREG(mode)
+
+
+def _lenient(content: bytes) -> dict[str, JsonValue]:
+    """Return a JSON object as a harness would read it, for safety checks only.
+
+    Broken JSON is kept as text, under ``mcpServers`` if it mentions that key,
+    since a lenient harness might still read it.
+    """
+    text = content.decode("utf-8-sig", errors="replace")
+    try:
+        # Numbers stay text: some are too long for Python, and none matter here
+        data: object = json.loads(text, parse_int=str, parse_float=str)
+    except (ValueError, RecursionError):
+        text = JSON_ESCAPE.sub(lambda match: chr(int(match[1], 16)), text)
+        return {"mcpServers" if "mcpServers" in text else "text": [text]}
+    if isinstance(data, dict):
+        return {str(key): value for key, value in data.items()}
+    return {"text": text}
 
 
 def _texts(value: JsonValue) -> list[str]:

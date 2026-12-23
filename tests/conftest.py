@@ -46,6 +46,7 @@ LAYERS = {
     "e2e": "e2e",
     "perf": "perf",
     "test_journeys.py": "integration",
+    "test_plugins.py": "integration",
     "test_resource_disable.py": "integration",
 }
 
@@ -207,6 +208,25 @@ def environment(tmp_path: Path) -> Environment:
 def sandbox(environment: Environment, library: Path) -> Sandbox:
     """Provide an application driver isolated from the user's home."""
     return Sandbox(environment, library)
+
+
+@pytest.fixture(autouse=True)
+def isolate_projects(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Ignore project configurations outside pytest's temporary folder.
+
+    On Windows that folder is inside the real home, so a search upward from a
+    test's folder would find the user's own configuration and sync it.
+    """
+    root = tmp_path_factory.getbasetemp()
+    find = Environment.project_config
+
+    def isolated(environment: Environment) -> Path | None:
+        found = find(environment)
+        return found if found is not None and found.is_relative_to(root) else None
+
+    monkeypatch.setattr(Environment, "project_config", isolated)
 
 
 @pytest.fixture(autouse=True)

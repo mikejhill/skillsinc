@@ -52,6 +52,21 @@ Library plugins (`plugins/<plugin>/`, Claude Code layout) are expanded into skil
 
 Items whose files (skill assets included) refer to `${CLAUDE_PLUGIN_ROOT}`, another `CLAUDE_PLUGIN_*` variable, or `${user_config.*}` are skipped everywhere: only an installed plugin resolves them.
 
+### Agent Plugins format
+
+A root `plugin.json` whose `$schema` starts with `https://agent-plugins.org/schemas/1.` marks a plugin in the open [Agent Plugins](https://agent-plugins.org/specification) format ([decision 0039](../decisions/0039-copied-plugins-and-agent-plugins.md), **requires 0.15.0 or later**). It expands like the table above, so upgrading to 0.15.0 can deliver servers and skills that were losses before. The differences:
+
+- Servers come from `mcp.json`, and `streamable-http` becomes `http`. If the plugin also has `.mcp.json` for Claude Code, `mcp.json` wins, and `.mcp.json` is a loss only if it names a server `mcp.json` lacks.
+- A server that runs a file from the plugin's folder is skipped, as is any item that uses `${PLUGIN_ROOT}` or `${PLUGIN_DATA}`.
+- A folder in `skills/` without `SKILL.md` is ignored rather than an error.
+- `extensions`, vendor folders such as `com.github.copilot/`, and hooks are losses: the format does not make them portable.
+
+A root `plugin.json` without that schema is Copilot's own manifest, and stays a loss.
+
+### Copied plugins
+
+A route with `"plugins": "copy"` skips expansion and delivers the folder unchanged. Only `claude` has a fixed folder its harness loads plugins from (`skills/<plugin>/`); `files` and `generic` copy the folder for you to point a harness at, and the other profiles refuse it. See [copy whole plugins](configuration.md#copy-whole-plugins). On 2026-12-23, Claude Code 2.1.357 on Linux listed a copied plugin as loaded from both `~/.claude/skills` and `CLAUDE_CODE_PLUGIN_DIRS`. It ignored a folder in `~/.claude/skills` that had only the open format's `plugin.json`, but loaded the same folder through `--plugin-dir`.
+
 ## claude
 
 Default path `$CLAUDE_CONFIG_DIR` or `~/.claude`. Reference: [Claude Code memory and rules](https://code.claude.com/docs/en/memory).
@@ -65,6 +80,7 @@ Default path `$CLAUDE_CONFIG_DIR` or `~/.claude`. Reference: [Claude Code memory
 | resources    | `resources/<name>.md`                | exact, plus `@resources/<name>.md` in `CLAUDE.md`                 |
 | mcp          | `.claude.json` → `mcpServers.<name>` | explicit `type`; keeps `command`, `args`, `env`, `url`, `headers` |
 | hooks        | `settings.json` → `hooks.<Event>`    | one matcher group per Copilot hook entry                          |
+| plugins      | `skills/<plugin>/`                   | exact, when the route copies plugins                              |
 
 Agents become [subagents](https://code.claude.com/docs/en/sub-agents) and need a description. The declared `name` is kept, because Claude Code identifies subagents by it rather than by file name; a name Claude Code would skip (empty, over 256 characters, starting with `-`, or containing `:`) is replaced by the file name. Two agents with the same effective name block the destination, since Claude Code could load only one. `tools` and `disallowedTools` are kept when every entry is a Claude Code tool name (`Read`, `Bash(git *)`, `mcp__server__tool`), and `model` when it is `sonnet`, `opus`, `haiku`, `fable`, `inherit`, or a `claude-…` model ID; VS Code values such as `search` or `Claude Sonnet 4.5 (copilot)` are losses. Fields only Claude Code defines (`permissionMode`, `maxTurns`, `autoCompactWindow`, `skills`, `memory`, `background`, `omitClaudeMd`, `effort`, `isolation`, `color`, `initialPrompt`) are copied.
 

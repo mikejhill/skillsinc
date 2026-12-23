@@ -26,6 +26,7 @@ class AgentsProfile(Profile):
         Kind.HOOK: Support.UNSUPPORTED,
         Kind.RESOURCE: Support.UNSUPPORTED,
         Kind.FILES: Support.UNSUPPORTED,
+        Kind.PLUGIN: Support.UNSUPPORTED,
     }
 
     @override
@@ -60,21 +61,28 @@ class GenericProfile(Profile):
             return self.copy_skill(item)
         if item.kind is Kind.FILES:
             return self.copy_files(item, Kind.FILES.value)
+        if item.kind is Kind.PLUGIN:
+            return self.copy_plugin(item, Kind.PLUGIN.value)
         return self.copy_file(item, f"{item.kind}/{item.file_name}")
 
 
 class FilesProfile(Profile):
     """Any directory: places each ``files`` item at ``<path>/<name>``, byte for byte.
 
-    It knows no harness, so it holds only the generic ``files`` kind: folders
-    of context, templates, or snippets that another tool reads from a fixed
-    place. Unlike ``generic`` it adds no ``files/`` level.
+    It knows no harness, so it holds only what is copied without conversion:
+    ``files`` items (folders of context, templates, or snippets that another
+    tool reads from a fixed place) and copied plugins. Unlike ``generic`` it adds
+    no kind folder.
     """
 
     name: ClassVar[str] = "files"
-    summary: ClassVar[str] = "files items copied to <path>/<name> (path required)"
+    summary: ClassVar[str] = (
+        "files items and copied plugins at <path>/<name> (path required)"
+    )
     support: ClassVar[Mapping[Kind, Support]] = {
-        kind: Support.EXACT if kind is Kind.FILES else Support.UNSUPPORTED
+        kind: (
+            Support.EXACT if kind in {Kind.FILES, Kind.PLUGIN} else Support.UNSUPPORTED
+        )
         for kind in Kind
     }
 
@@ -85,9 +93,12 @@ class FilesProfile(Profile):
 
     @override
     def render(self, item: Customization) -> Rendering:
-        """Copy a ``files`` item; refuse every other kind."""
+        """Copy a ``files`` item or a plugin; refuse every other kind."""
         if item.kind is Kind.FILES:
             return self.copy_files(item)
+        if item.kind is Kind.PLUGIN:
+            return self.copy_plugin(item)
         return Rendering.refuse(
-            f"a files destination holds only files items, not {item.kind}"
+            "a files destination holds only files items and copied plugins,"
+            f" not {item.kind}"
         )
