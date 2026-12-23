@@ -26,7 +26,7 @@ from skillsinc.models import (
 from skillsinc.paths import Environment
 from skillsinc.plan import Change, DestinationPlan, Plan, Skip
 from skillsinc.profiles.registry import ProfileRegistry
-from skillsinc.sources import PLUGIN_MANIFESTS, SourceReader
+from skillsinc.sources import UNREADABLE, SourceReader
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +76,14 @@ class Neighbour:
                 path.is_relative_to(self.root) for path in owned
             )
         return False
+
+
+@dataclass(frozen=True, slots=True)
+class CopiedFolder:
+    """A plugin folder an earlier sync copied, by the destination that owns it."""
+
+    destination: str
+    path: Path
 
 
 @dataclass(slots=True)
@@ -129,6 +137,7 @@ class Planner:
             if any(name in route.destinations for name in order)
         ]
         items, failures, unmatched = self._read_sources(config, routes)
+        copied = self._copied_folders()
         planned: dict[str, DestinationPlan] = {}
         for name in order:
             covers = Covers(planned, applied=frozenset(targets))
@@ -139,6 +148,7 @@ class Planner:
                 items,
                 failures,
                 covers=covers,
+                copied=copied,
                 adopt=adopt,
             )
         plans = tuple(planned[name] for name in targets)
@@ -318,10 +328,10 @@ class Planner:
         unmatched: list[tuple[str, str]] = []
         for name in names:
             source = config.sources[name]
-            # Every active route counts, so ``--destination`` reads plugins alike,
-            # and a plugin once copied from a source stays known when another
-            # source's copy replaces it
-            copies = any(route.copies for route in config.routes)
+            # Every active route counts, so ``--destination`` reads plugins alike
+            copies = any(
+                route.copies and name in route.sources for route in config.routes
+            )
             try:
                 found = self._reader.read(replace(source, copies=copies))
             except SourceError as err:
@@ -401,6 +411,7 @@ class Planner:
         failures: Mapping[str, str],
         *,
         covers: Covers,
+        copied: Sequence[CopiedFolder],
         adopt: bool,
     ) -> DestinationPlan:
         """Plan one destination, refusing to touch it if any of its sources failed."""
@@ -442,7 +453,7 @@ class Planner:
             return DestinationPlan(destination, errors=(str(err),))
         nested = (
             *self._nested_writes(config, destination, desired, manifest),
-            *self._enclosing_plugins(config, destination),
+            *self._enclosing_plugins(destination, copied),
         )
         if nested:
             return DestinationPlan(destination, errors=nested)
@@ -452,7 +463,9 @@ class Planner:
             manifest,
             adopt=adopt,
             outside=outside,
-            protect_edits=self._disabled_paths(config, destination, own_routes, items),
+            protect_edits=self._disabled_paths(
+                config, destination, own_routes, items, manifest
+            ),
         )
         entries = {
             path: tuple(found.values()) for path, found in desired.entries.items()
@@ -468,6 +481,7 @@ class Planner:
             pending=self._pending(desired, changes),
             depends_on=tuple(sorted(desired.depends_on)),
             outputs=self._outputs(desired),
+            folders=tuple(sorted(set(desired.folders.values()))),
             requires=tuple(desired.requires),
         )
 
@@ -573,8 +587,9 @@ class Planner:
                     break
         return tuple(errors)
 
+    @staticmethod
     def _enclosing_plugins(
-        self, config: Config, destination: DestinationConfig
+        destination: DestinationConfig, copied: Sequence[CopiedFolder]
     ) -> tuple[str, ...]:
         """Return an error if this destination sits in a plugin another one copied.
 
@@ -582,35 +597,32 @@ class Planner:
         have put the plugin there, and ``--destination`` can plan this one alone.
         """
         root = destination.path.resolve()
-        errors: list[str] = []
-        for other in config.destinations.values():
-            outer = other.path.resolve()
-            if outer == root or not root.is_relative_to(outer):
-                continue
-            inside = root.relative_to(outer).as_posix().casefold()
-            errors.extend(
-                f"{root}: lies inside the plugin destination '{other.name}' copied"
-                f" to {outer / folder}; move this destination"
-                for folder in self._copied_folders(other)
-                if f"{inside}/".startswith(f"{folder}/".casefold())
-            )
-        return tuple(errors)
-
-    def _copied_folders(self, destination: DestinationConfig) -> list[str]:
-        """Return the folders an earlier sync copied plugins to, by their manifests."""
-        try:
-            manifest = self._store.load(destination.name, destination.path)
-        except ConfigurationError:
-            # Reported by that destination's own plan
-            return []
-        return sorted(
-            {
-                path[: -len(name) - 1]
-                for path in manifest.files
-                for name in PLUGIN_MANIFESTS
-                if path.casefold().endswith(f"/{name}")
-            }
+        # Letter case is ignored, as Windows and macOS do
+        inside = f"{root.as_posix()}/".casefold()
+        return tuple(
+            f"{root}: lies inside the plugin destination '{folder.destination}'"
+            f" copied to {folder.path}; move this destination"
+            for folder in copied
+            if inside.startswith(f"{folder.path.as_posix()}/".casefold())
         )
+
+    def _copied_folders(self) -> tuple[CopiedFolder, ...]:
+        """Return every plugin folder the saved state records.
+
+        Destinations since renamed or removed count, as their files remain.
+        """
+        found: list[CopiedFolder] = []
+        for name in self._store.names():
+            try:
+                manifest = self._store.recorded(name)
+            except ConfigurationError:
+                # Reported by that destination's own plan
+                continue
+            root = Path(manifest.root).resolve()
+            found.extend(
+                CopiedFolder(name, root / folder) for folder in manifest.folders
+            )
+        return tuple(found)
 
     def _disabled_paths(
         self,
@@ -618,6 +630,7 @@ class Planner:
         destination: DestinationConfig,
         routes: Sequence[RouteConfig],
         items: Mapping[str, tuple[Customization, ...]],
+        manifest: Manifest,
     ) -> frozenset[str]:
         """Return the paths disabled items would write in this destination.
 
@@ -626,12 +639,20 @@ class Planner:
         those paths are protected. Route filters are ignored: an item a route
         now also excludes may still own part of the file from earlier syncs.
         A disabled item that cannot be read has unknown paths, so every path
-        is protected (``ALL_PATHS``).
+        is protected (``ALL_PATHS``). A copied plugin's paths come from the
+        manifest, since its source may no longer offer the folder.
         """
         profile = self._profiles.get(destination.profile)
         paths: set[str] = set()
         for name in sorted({name for route in routes for name in route.sources}):
             source = config.sources[name]
+            for folder in manifest.folders:
+                plugin = PurePosixPath(folder).name
+                item = Customization(
+                    Kind.PLUGIN, plugin, name, UNREADABLE, plugin, plugin=plugin
+                )
+                if source.disables(item):
+                    paths.update(manifest.inside(folder))
             for item in items.get(name, ()):
                 if not source.disables(item):
                     continue

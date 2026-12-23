@@ -78,6 +78,8 @@ class DestinationPlan:
     """Destinations whose delivery this plan relies on for items it skips."""
     outputs: Mapping[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
     """Each delivered label's files as ``(relative path, SHA-256)`` pairs."""
+    folders: tuple[str, ...] = ()
+    """Folders this destination receives whole, one per copied plugin."""
     requires: tuple[tuple[Path, str], ...] = ()
     """Files, with digests, that must exist before this plan is applied."""
     retired: bool = False

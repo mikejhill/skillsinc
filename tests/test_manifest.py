@@ -57,6 +57,7 @@ class TestManifestStore:
             '{"version":2}',
             '{"version":3,"root":"x","files":{},"blocks":{}}',
             '{"version":2,"root":"x","files":{},"blocks":{},"entries":[]}',
+            '{"version":2,"root":"x","files":{},"blocks":{},"folders":"a"}',
             '{"version":1}',
             '{"version":1,"root":"x","files":[],"blocks":{}}',
             '{"version":1,"root":"x","files":{},"blocks":{"AGENTS.md":{}}}',

@@ -200,9 +200,14 @@ class TestReadingFolders:
 
         assert "mcp" in (item.refusal or ""), f"Expected refusal, got {item!r}"
 
-    def test_unusual_numbers_do_not_bypass_the_mcp_switch(self, tmp_path: Path) -> None:
-        """The check reads any JSON a harness reads, whatever its precision."""
-        text = '{"name": "kit", "mcp\\u0053ervers": {}, "x": 0.123456789012345678901}'
+    @pytest.mark.parametrize(
+        "number", ["0.123456789012345678901", "9" * 5000, "1 /* a comment */"]
+    )
+    def test_unusual_json_does_not_bypass_the_mcp_switch(
+        self, tmp_path: Path, number: str
+    ) -> None:
+        """The check reads any JSON a harness might, whatever Python thinks of it."""
+        text = f'{{"name": "kit", "mcp\\u0053ervers": {{}}, "x": {number}}}'
         path = tmp_path / CLAUDE
         path.parent.mkdir()
         path.write_text('{"name": "kit"}')
@@ -214,7 +219,9 @@ class TestReadingFolders:
 
         assert "mcp" in (item.refusal or ""), f"Expected refusal, got {item!r}"
 
-    @pytest.mark.parametrize("folder", [".", "${CLAUDE_PLUGIN_ROOT}"])
+    @pytest.mark.parametrize(
+        "folder", [".", "${CLAUDE_PLUGIN_ROOT}", "${CLAUDE_PLUGIN_ROOT}/"]
+    )
     def test_secret_in_a_relocated_server_file_is_refused(
         self, tmp_path: Path, folder: str
     ) -> None:
@@ -417,7 +424,7 @@ class TestPortableFormat:
             "refers to ${PLUGIN_ROOT}, which only an installed plugin resolves"
         ], f"Expected the plugin variable refused, got {items!r}"
 
-    @pytest.mark.parametrize("name", ["mcp.json", ".mcp.json", "SKILL.md"])
+    @pytest.mark.parametrize("name", ["mcp.json", ".mcp.json", "SKILL.md", "deploy"])
     def test_unreadable_file_fails_the_source(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
     ) -> None:
@@ -768,6 +775,115 @@ class TestCopyJourneys:
         )
         assert tree(sandbox.root) == before, "Expected the plugin untouched"
 
+    def test_renamed_outer_destination_still_protects_its_plugin(
+        self, sandbox: Sandbox
+    ) -> None:
+        """The saved state counts, whatever the configuration calls it now."""
+        write(sandbox.library, KIT)
+        notes = sandbox.library / "files/n/x.txt"
+        notes.parent.mkdir(parents=True)
+        notes.write_text("x")
+        configure(sandbox, claude(sandbox), [COPY])
+        sandbox.run("sync")
+        before = tree(sandbox.root)
+        inner = sandbox.root / "skills/kit/hooks"
+        configure(
+            sandbox,
+            {
+                "outer": claude(sandbox)["target"],
+                "in": {"profile": "files", "path": inner.as_posix()},
+            },
+            [
+                {**COPY, "destinations": ["outer"]},
+                {"include": ["files/*"], "destinations": ["in"]},
+            ],
+        )
+
+        status, output = sandbox.run("sync", "--destination", "in")
+
+        assert status == 1, f"Expected the inner destination blocked, got {output}"
+        assert tree(sandbox.root) == before, "Expected the plugin untouched"
+
+    def test_plugin_json_outside_a_plugin_allows_nesting(
+        self, sandbox: Sandbox
+    ) -> None:
+        """Only folders copied as plugins are closed to other destinations."""
+        for name in ("acme/plugin.json", "notes/x.txt"):
+            path = sandbox.library / "files" / name
+            path.parent.mkdir(parents=True)
+            path.write_text("{}")
+        out = sandbox.environment.home / "out"
+        configure(
+            sandbox,
+            {
+                "out": {"profile": "files", "path": out.as_posix()},
+                "in": {"profile": "files", "path": (out / "acme/context").as_posix()},
+            },
+            [
+                {"include": ["files/acme"], "destinations": ["out"]},
+                {"include": ["files/notes"], "destinations": ["in"]},
+            ],
+        )
+
+        statuses = [sandbox.run("sync")[0] for _ in range(2)]
+
+        assert statuses == [0, 0], f"Expected both syncs to work, got {statuses}"
+
+    def test_state_records_a_plugin_folder_while_it_holds_files(
+        self, sandbox: Sandbox
+    ) -> None:
+        """The record goes with the plugin's last file."""
+        write(sandbox.library, KIT)
+        state = sandbox.environment.state_directory / "manifests/target.json"
+        found = []
+        for exclude in ([], ["plugins/kit"]):
+            configure(sandbox, claude(sandbox), [{**COPY, "exclude": exclude}])
+            sandbox.run("sync")
+            found.append(json.loads(state.read_text()).get("folders"))
+
+        assert found == [["skills/kit"], None], f"Got {found}"
+
+    def test_folder_already_in_place_is_recorded(self, sandbox: Sandbox) -> None:
+        """A sync with nothing to write still records which folder is a plugin."""
+        write(sandbox.library, KIT)
+        configure(sandbox, claude(sandbox), [COPY])
+        sandbox.run("sync")
+        state = sandbox.environment.state_directory / "manifests/target.json"
+        data = json.loads(state.read_text())
+        state.write_text(json.dumps({**data, "folders": []}))
+
+        sandbox.run("sync")
+
+        found = json.loads(state.read_text())["folders"]
+        assert found == ["skills/kit"], f"Got {found}"
+
+    def test_copying_one_source_leaves_another_alone(
+        self, sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A source that only expands is not read whole for another's copy."""
+        write(sandbox.library, {**KIT, "README.md": "secret"})
+        other = sandbox.environment.home / "other"
+        write(other, {CLAUDE: '{"name": "mod"}'}, name="mod")
+        configure(sandbox, claude(sandbox), [{}])
+        config = json.loads(sandbox.config_path.read_text())
+        config["sources"]["other"] = {"path": other.as_posix()}
+        config["routes"].append(
+            {"sources": ["other"], "destinations": ["target"], "plugins": "copy"}
+        )
+        sandbox.config_path.write_text(json.dumps(config))
+        read = Path.read_bytes
+
+        def denied(path: Path) -> bytes:
+            if path.name == "README.md":
+                raise PermissionError(path)
+            return read(path)
+
+        monkeypatch.setattr(Path, "read_bytes", denied)
+
+        status, output = sandbox.run("plan")
+
+        assert status == 0, f"Expected the unread file ignored, got {output}"
+
     def test_damaged_outer_state_does_not_block_a_nested_destination(
         self, sandbox: Sandbox
     ) -> None:
@@ -792,9 +908,9 @@ class TestCopyJourneys:
             f"Expected only the outer destination blocked, got {output}"
         )
 
-    @pytest.mark.parametrize("split", [False, True])
+    @pytest.mark.parametrize("split", [None, {}, {"include": ["skills/*"]}])
     def test_disabling_a_plugin_protects_its_local_edits(
-        self, sandbox: Sandbox, *, split: bool
+        self, sandbox: Sandbox, split: dict[str, object] | None
     ) -> None:
         """Another source's plugin does not overwrite an edit to the disabled one."""
         write(sandbox.library, {**KIT, "state.json": "a"})
@@ -807,8 +923,9 @@ class TestCopyJourneys:
         configure(sandbox, claude(sandbox), [COPY], {"disabled": ["plugins/kit"]})
         config = json.loads(sandbox.config_path.read_text())
         config["sources"]["other"] = {"path": other.as_posix()}
-        if split:
+        if split is not None:
             # The disabled source keeps only a route that expands its plugins
+            config["sources"]["library"].update(split)
             config["routes"][0]["sources"] = ["other"]
             config["routes"].append(
                 {"sources": ["library"], "destinations": ["target"]}

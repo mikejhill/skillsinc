@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -119,8 +120,11 @@ PLUGIN_MANIFESTS: Final = (
     ".github/plugin/plugin.json",
 )
 PLUGIN_SERVER_FILES: Final = (PLUGIN_SERVERS, PORTABLE_SERVERS)
+ABSENT_ERRORS: Final = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP})
+"""What a missing path, or a link that leads nowhere, reports."""
+JSON_ESCAPE: Final = re.compile(r"\\u([0-9a-fA-F]{4})")
 # How a manifest may start a path inside its own plugin
-PLUGIN_ROOT_PREFIX: Final = re.compile(r"^\$\{\w*PLUGIN_ROOT\}/")
+PLUGIN_ROOT_PREFIX: Final = re.compile(r"^\$\{\w*PLUGIN_ROOT\}/+")
 # Copied even though the default ``exclude`` drops hidden names
 PLUGIN_ESSENTIAL: Final = (*PLUGIN_MANIFESTS, PLUGIN_SERVERS, *sorted(PLUGIN_HIDDEN))
 
@@ -213,10 +217,10 @@ class SourceReader:
             if kind is Kind.PLUGIN:
                 continue
             directory = source.path / source.layout[kind]
-            if directory.is_dir():
+            if _probe(directory, folder=True):
                 items.extend(self._kind(source, kind, directory))
         plugins = source.path / source.plugins
-        if plugins.is_dir():
+        if _probe(plugins, folder=True):
             items.extend(self._plugins(source, plugins))
         return items
 
@@ -247,7 +251,7 @@ class SourceReader:
         """
         path = source.path / MANIFEST
         try:
-            manifest = ApmManifest.load(path) if path.is_file() else None
+            manifest = ApmManifest.load(path) if _probe(path, folder=False) else None
             items = self._apm_primitives(source, manifest)
         except SourceError as err:
             msg = f"source '{source.name}': {err}"
@@ -396,8 +400,8 @@ class SourceReader:
         items: list[Customization] = []
         for path in sorted(directory.iterdir()):
             if (
-                not path.is_file()
-                or self._excluded(source, path.name)
+                self._excluded(source, path.name)
+                or not _probe(path, folder=False)
                 or path.suffix != ".json"
             ):
                 continue
@@ -529,7 +533,7 @@ class SourceReader:
         """Read every ``<name>/SKILL.md`` package under ``directory``."""
         items: list[Customization] = []
         for package in sorted(directory.iterdir()):
-            if not package.is_dir() or self._excluded(source, package.name):
+            if self._excluded(source, package.name) or not _probe(package, folder=True):
                 continue
             if bundled and not _probe(package / "SKILL.md", folder=False):
                 # An APM skill bundle may keep shared folders beside its skills
@@ -564,7 +568,7 @@ class SourceReader:
         """
         name = self._name(name or package.name, package)
         entry = package / "SKILL.md"
-        if not entry.is_file():
+        if not _probe(entry, folder=False):
             msg = f"skill directory has no SKILL.md: {package}"
             raise SourceError(msg)
         document = self._parse(entry)
@@ -602,7 +606,7 @@ class SourceReader:
         else:
             paths = sorted(directory.iterdir())
         for path in paths:
-            if not path.is_file() or self._excluded(source, path.name):
+            if self._excluded(source, path.name) or not _probe(path, folder=False):
                 continue
             stem = self._stem(path.name, SUFFIXES[kind])
             if stem is None:
@@ -690,8 +694,8 @@ class SourceReader:
         items: list[Customization] = []
         for path in sorted(directory.iterdir()):
             if (
-                not path.is_file()
-                or self._excluded(source, path.name)
+                self._excluded(source, path.name)
+                or not _probe(path, folder=False)
                 or path.suffix != ".json"
             ):
                 continue
@@ -731,8 +735,8 @@ class SourceReader:
         items: list[Customization] = []
         for path in sorted(directory.iterdir()):
             if (
-                not path.is_file()
-                or self._excluded(source, path.name)
+                self._excluded(source, path.name)
+                or not _probe(path, folder=False)
                 or path.suffix != ".md"
             ):
                 continue
@@ -804,7 +808,7 @@ class SourceReader:
         """Read each ``<plugin>/`` folder's items."""
         items: list[Customization] = []
         for root in sorted(directory.iterdir()):
-            if not root.is_dir() or self._excluded(source, root.name):
+            if self._excluded(source, root.name) or not _probe(root, folder=True):
                 continue
             items.extend(self._plugin(source, root, self._name(root.name, root)))
         return items
@@ -915,7 +919,7 @@ class SourceReader:
         expanded: list[Customization] = []
         for kind, part in PLUGIN_PARTS.items():
             folder = root / part
-            if not folder.is_dir():
+            if not _probe(folder, folder=True):
                 continue
             if kind is Kind.SKILL:
                 expanded.extend(self._skills(source, folder, bundled=portable))
@@ -924,7 +928,8 @@ class SourceReader:
                 unsynced.extend(
                     f"{part}/{path.name}/"
                     for path in sorted(folder.iterdir(), key=lambda path: path.name)
-                    if path.is_dir() and not self._excluded(source, path.name)
+                    if not self._excluded(source, path.name)
+                    and _probe(path, folder=True)
                 )
         expanded.extend(self._plugin_mcp(source, root, unsynced, portable=portable))
         if not expanded and not source.copies:
@@ -1248,7 +1253,7 @@ class SourceReader:
             RelocatedPluginError: If it moves components out of their
                 standard folders.
         """
-        if not path.is_file():
+        if not _probe(path, folder=False):
             return []
         try:
             manifest = JsonDocument.load(path.read_bytes())
@@ -1285,7 +1290,7 @@ class SourceReader:
                 continue
             if self._excluded(source, name) and name not in PLUGIN_HIDDEN:
                 continue
-            if path.is_dir():
+            if _probe(path, folder=True):
                 found.append(f"{name}/")
             elif name == "SKILL.md" or not (
                 name.endswith(".md") or name.startswith("LICENSE")
@@ -1451,8 +1456,10 @@ def _probe(path: Path, *, folder: bool) -> bool:
     """
     try:
         mode = path.stat().st_mode
-    except (FileNotFoundError, NotADirectoryError):
-        return False
+    except OSError as err:
+        if err.errno in ABSENT_ERRORS:
+            return False
+        raise
     return stat.S_ISDIR(mode) if folder else stat.S_ISREG(mode)
 
 
@@ -1464,8 +1471,10 @@ def _lenient(content: bytes) -> dict[str, JsonValue]:
     """
     text = content.decode("utf-8-sig", errors="replace")
     try:
-        data: object = json.loads(text)
-    except ValueError:
+        # Numbers stay text: some are too long for Python, and none matter here
+        data: object = json.loads(text, parse_int=str, parse_float=str)
+    except (ValueError, RecursionError):
+        text = JSON_ESCAPE.sub(lambda match: chr(int(match[1], 16)), text)
         return {"mcpServers" if "mcpServers" in text else "text": [text]}
     if isinstance(data, dict):
         return {str(key): value for key, value in data.items()}

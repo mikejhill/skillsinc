@@ -44,6 +44,7 @@ class DestinationDiff:
         self._outside = outside
         self._protect_edits = protect_edits
         self._blocks = ManagedBlock()
+        self._respelled: dict[str, str] = {}
         self._changes: list[Change] = []
         self._errors: list[str] = []
 
@@ -62,10 +63,16 @@ class DestinationDiff:
         )
         if overlap:
             return (), tuple(f"{path}: {BOTH}" for path in overlap)
+        self._respelled = {
+            path.casefold(): path for path in self._manifest.files if path not in files
+        }
         for path in sorted(files):
             self._guarded(path, lambda p=path: self._desired_file(files[p]))
-        for path in sorted(set(self._manifest.files) - set(files)):
-            self._guarded(path, lambda p=path: self._removed_file(p))
+        removed = sorted(set(self._manifest.files) - set(files))
+        spelled = {path.casefold(): path for path in files}
+        for path in removed:
+            respelled = files.get(spelled.get(path.casefold(), ""))
+            self._guarded(path, lambda p=path, r=respelled: self._removed_file(p, r))
         for path in sorted(set(blocks) | set(self._manifest.blocks)):
             sections = sorted(blocks.get(path, ()))
             self._guarded(path, lambda p=path, s=sections: self._block(p, s))
@@ -89,6 +96,17 @@ class DestinationDiff:
 
         found = Digest.of(current)
         matches = found == wanted and not self._mode_differs(output)
+        former = self._respelled.get(path.casefold())
+        if owned is None and former is not None and self._same_file(path, former):
+            owned = self._manifest.files[former]
+            edited = found not in {owned, wanted}
+            if edited and self._refuse_edited_update(former, path):
+                return
+            note = f"renames {former}"
+            if edited:
+                note += " and overwrites local edits"
+            self._add(Action.UPDATE, output, found, note)
+            return
         if owned is None:
             if not self._adopt:
                 same = " (identical content)" if found == wanted else ""
@@ -104,8 +122,23 @@ class DestinationDiff:
         elif owned != wanted:
             self._add(Action.TRACK, output, found, "")
 
-    def _removed_file(self, path: str) -> None:
-        """Plan an owned file that is no longer desired."""
+    def _removed_file(self, path: str, respelled: FileOutput | None) -> None:
+        """Plan an owned file that is no longer desired.
+
+        ``respelled`` is the desired file whose path differs only in letter
+        case. Where that is the same file on disk, deleting this one would
+        delete the new one too, so it is only forgotten.
+        """
+        if respelled is not None and self._same_file(respelled.path, path):
+            self._changes.append(
+                Change(
+                    Action.FORGET,
+                    path,
+                    Digest.of(respelled.content),
+                    note=f"now {respelled.path}",
+                )
+            )
+            return
         current = self._read(path)
         if current is None:
             self._changes.append(Change(Action.FORGET, path, None, note="already gone"))
@@ -316,6 +349,12 @@ class DestinationDiff:
             " the managed output first"
         )
         return True
+
+    def _same_file(self, path: str, other: str) -> bool:
+        """Return True if both paths name one file, as on Windows and macOS."""
+        first = destination_file(self._root, path)
+        second = destination_file(self._root, other)
+        return first.is_file() and second.is_file() and first.samefile(second)
 
     def _add(
         self, action: Action, output: FileOutput, expected: str | None, note: str
