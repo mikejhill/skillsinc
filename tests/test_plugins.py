@@ -229,6 +229,18 @@ class TestReadingFolders:
             f"Expected refusal, got {item!r}"
         )
 
+    def test_secret_in_a_server_file_that_is_not_an_object_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        """The check does not depend on the file's shape."""
+        write(tmp_path, {CLAUDE: '{"name": "kit"}', ".mcp.json": '["${secret:K}"]'})
+
+        item = SourceReader()._folder(
+            Builder.source(tmp_path), tmp_path / "plugins/kit", "kit"
+        )
+
+        assert "in .mcp.json" in (item.refusal or ""), f"Expected refusal, got {item!r}"
+
     def test_escaped_secret_is_refused(self, tmp_path: Path) -> None:
         """The check reads decoded JSON, as the harness will."""
         text = '{"mcpServers": {"a": {"command": "\\u0024{secret:K}"}}}'
