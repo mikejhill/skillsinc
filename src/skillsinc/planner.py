@@ -26,7 +26,7 @@ from skillsinc.models import (
 from skillsinc.paths import Environment
 from skillsinc.plan import Change, DestinationPlan, Plan, Skip
 from skillsinc.profiles.registry import ProfileRegistry
-from skillsinc.sources import SourceReader
+from skillsinc.sources import PLUGIN_MANIFESTS, SourceReader
 
 logger = logging.getLogger(__name__)
 
@@ -318,10 +318,10 @@ class Planner:
         unmatched: list[tuple[str, str]] = []
         for name in names:
             source = config.sources[name]
-            # Every active route counts, so ``--destination`` reads plugins alike
-            copies = any(
-                route.copies and name in route.sources for route in config.routes
-            )
+            # Every active route counts, so ``--destination`` reads plugins alike,
+            # and a plugin once copied from a source stays known when another
+            # source's copy replaces it
+            copies = any(route.copies for route in config.routes)
             try:
                 found = self._reader.read(replace(source, copies=copies))
             except SourceError as err:
@@ -440,7 +440,10 @@ class Planner:
             manifest = self._store.load(destination.name, destination.path)
         except ConfigurationError as err:
             return DestinationPlan(destination, errors=(str(err),))
-        nested = self._nested_writes(config, destination, desired, manifest)
+        nested = (
+            *self._nested_writes(config, destination, desired, manifest),
+            *self._enclosing_plugins(config, destination),
+        )
         if nested:
             return DestinationPlan(destination, errors=nested)
         outside = self._profiles.get(destination.profile).outside
@@ -569,6 +572,45 @@ class Planner:
                     )
                     break
         return tuple(errors)
+
+    def _enclosing_plugins(
+        self, config: Config, destination: DestinationConfig
+    ) -> tuple[str, ...]:
+        """Return an error if this destination sits in a plugin another one copied.
+
+        The outer destination's plan is blocked too, but an earlier sync may
+        have put the plugin there, and ``--destination`` can plan this one alone.
+        """
+        root = destination.path.resolve()
+        errors: list[str] = []
+        for other in config.destinations.values():
+            outer = other.path.resolve()
+            if outer == root or not root.is_relative_to(outer):
+                continue
+            inside = root.relative_to(outer).as_posix().casefold()
+            errors.extend(
+                f"{root}: lies inside the plugin destination '{other.name}' copied"
+                f" to {outer / folder}; move this destination"
+                for folder in self._copied_folders(other)
+                if f"{inside}/".startswith(f"{folder}/".casefold())
+            )
+        return tuple(errors)
+
+    def _copied_folders(self, destination: DestinationConfig) -> list[str]:
+        """Return the folders an earlier sync copied plugins to, by their manifests."""
+        try:
+            manifest = self._store.load(destination.name, destination.path)
+        except ConfigurationError:
+            # Reported by that destination's own plan
+            return []
+        return sorted(
+            {
+                path[: -len(name) - 1]
+                for path in manifest.files
+                for name in PLUGIN_MANIFESTS
+                if path.casefold().endswith(f"/{name}")
+            }
+        )
 
     def _disabled_paths(
         self,

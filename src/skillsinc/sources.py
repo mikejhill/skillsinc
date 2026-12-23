@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import posixpath
 import re
 import stat
 from collections import defaultdict
@@ -119,6 +120,7 @@ PLUGIN_MANIFESTS: Final = (
 )
 PLUGIN_SERVER_FILES: Final = (PLUGIN_SERVERS, PORTABLE_SERVERS)
 # Copied even though the default ``exclude`` drops hidden names
+PLUGIN_ROOT_PREFIX: Final = re.compile(r"^\$\{\w*PLUGIN_ROOT\}/")
 PLUGIN_ESSENTIAL: Final = (*PLUGIN_MANIFESTS, PLUGIN_SERVERS, *sorted(PLUGIN_HIDDEN))
 
 
@@ -528,7 +530,7 @@ class SourceReader:
         for package in sorted(directory.iterdir()):
             if not package.is_dir() or self._excluded(source, package.name):
                 continue
-            if bundled and not (package / "SKILL.md").is_file():
+            if bundled and not _probe(package / "SKILL.md", folder=False):
                 # An APM skill bundle may keep shared folders beside its skills
                 continue
             try:
@@ -837,10 +839,11 @@ class SourceReader:
         harness needs to load the plugin at all.
         """
         assets = {asset.path: asset for asset in self._assets(source, root, entry=None)}
-        # Windows and macOS find ``Plugin.json`` under ``plugin.json`` too
-        found = {path.casefold() for path in assets}
         for path in PLUGIN_ESSENTIAL:
-            if path not in found and _probe(root / path, folder=False):
+            if path not in assets and _probe(root / path, folder=False):
+                # Windows and macOS also find ``Plugin.json`` by this name
+                for other in [key for key in assets if key.casefold() == path]:
+                    del assets[other]
                 assets[path] = self._asset(root / path, path)
         return Customization(
             Kind.PLUGIN,
@@ -872,15 +875,19 @@ class SourceReader:
                 "has no plugin manifest (such as .claude-plugin/plugin.json or"
                 " plugin.json), so no harness would load the copied folder"
             )
-        servers = [path for path in assets if path.casefold() in PLUGIN_SERVER_FILES]
-        for path in (*manifests, *servers):
-            content = assets[path].content
-            try:
-                data = JsonDocument.load(content)
-            except (UnicodeDecodeError, ValueError):
-                # Checked as text; a lenient harness might still read it
-                text = content.decode("utf-8", errors="replace")
-                data = {"mcpServers" if "mcpServers" in text else "": text}
+        contents = {path: _lenient(assets[path].content) for path in manifests}
+        named = {
+            posixpath.normpath(
+                PLUGIN_ROOT_PREFIX.sub("", name.replace("\\", "/"))
+            ).casefold()
+            for data in contents.values()
+            for name in _texts(data.get("mcpServers"))
+        }
+        servers = [
+            path for path in assets if path.casefold() in {*PLUGIN_SERVER_FILES, *named}
+        ]
+        contents.update((path, _lenient(assets[path].content)) for path in servers)
+        for path, data in contents.items():
             if SecretStore.references(data):
                 return (
                     f"uses ${{secret:NAME}} in {path}, which SkillSinc fills in"
@@ -972,7 +979,7 @@ class SourceReader:
         if not _probe(servers, folder=False):
             return []
         if source.format != "apm" or source.mcp:
-            return self._plugin_servers(source, servers)
+            return self._plugin_servers(source, servers, portable=portable)
         # Never parsed, so a broken server file cannot block the plugin
         return self._plugin_server_names(source, servers)
 
@@ -992,18 +999,22 @@ class SourceReader:
             return False
         return isinstance(schema, str) and schema.startswith(PORTABLE_SCHEMA)
 
-    def _plugin_servers(self, source: SourceConfig, path: Path) -> list[Customization]:
+    def _plugin_servers(
+        self, source: SourceConfig, path: Path, *, portable: bool
+    ) -> list[Customization]:
         """Read a plugin's server file: an ``mcpServers`` map, or the bare map.
 
         The open format's ``mcp.json`` always has the ``mcpServers`` key.
+        ``portable`` says the plugin itself is in the open format, where
+        ``${PLUGIN_ROOT}`` names its folder in either file.
         """
-        portable = path.name == PORTABLE_SERVERS
+        open_file = path.name == PORTABLE_SERVERS
         try:
             loaded = JsonDocument.load(path.read_bytes())
         except (UnicodeDecodeError, ValueError) as err:
             msg = f"{path}: invalid MCP server file ({err})"
             raise SourceError(msg) from err
-        servers: JsonValue = loaded.get("mcpServers", None if portable else loaded)
+        servers: JsonValue = loaded.get("mcpServers", None if open_file else loaded)
         if not isinstance(servers, dict):
             msg = f"{path}: 'mcpServers' must be a JSON object"
             raise SourceError(msg)
@@ -1017,7 +1028,7 @@ class SourceReader:
                 refusal, server = None, written
                 if not (portable and PORTABLE_VARIABLE.search(json.dumps(written))):
                     refusal, server = self._apm_variables(source, written)
-                if portable and refusal is None:
+                if open_file and refusal is None:
                     refusal, server = self._portable_server(server, path.parent)
                 if refusal is not None:
                     items.append(
@@ -1442,6 +1453,22 @@ def _probe(path: Path, *, folder: bool) -> bool:
     except (FileNotFoundError, NotADirectoryError):
         return False
     return stat.S_ISDIR(mode) if folder else stat.S_ISREG(mode)
+
+
+def _lenient(content: bytes) -> dict[str, JsonValue]:
+    """Return a JSON object as a harness would read it, for safety checks only.
+
+    Broken JSON is kept as text, under ``mcpServers`` if it mentions that key,
+    since a lenient harness might still read it.
+    """
+    text = content.decode("utf-8-sig", errors="replace")
+    try:
+        data: object = json.loads(text)
+    except ValueError:
+        return {"mcpServers" if "mcpServers" in text else "text": [text]}
+    if isinstance(data, dict):
+        return {str(key): value for key, value in data.items()}
+    return {"text": text}
 
 
 def _texts(value: JsonValue) -> list[str]:

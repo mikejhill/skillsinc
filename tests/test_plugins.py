@@ -200,6 +200,35 @@ class TestReadingFolders:
 
         assert "mcp" in (item.refusal or ""), f"Expected refusal, got {item!r}"
 
+    def test_unusual_numbers_do_not_bypass_the_mcp_switch(self, tmp_path: Path) -> None:
+        """The check reads any JSON a harness reads, whatever its precision."""
+        text = '{"name": "kit", "mcp\\u0053ervers": {}, "x": 0.123456789012345678901}'
+        path = tmp_path / CLAUDE
+        path.parent.mkdir()
+        path.write_text('{"name": "kit"}')
+        (tmp_path / ".codex-plugin").mkdir()
+        (tmp_path / ".codex-plugin/plugin.json").write_text(text)
+        source = replace(Builder.source(tmp_path), format="apm", mcp=False)
+
+        item = self.folder(source)
+
+        assert "mcp" in (item.refusal or ""), f"Expected refusal, got {item!r}"
+
+    @pytest.mark.parametrize("folder", [".", "${CLAUDE_PLUGIN_ROOT}"])
+    def test_secret_in_a_relocated_server_file_is_refused(
+        self, tmp_path: Path, folder: str
+    ) -> None:
+        """A server file the manifest names is checked like ``.mcp.json``."""
+        manifest = {"name": "kit", "mcpServers": f"{folder}/config/servers.json"}
+        text = '{"a": {"command": "a", "env": {"K": "${secret:K}"}}}'
+        write(tmp_path, {CLAUDE: json.dumps(manifest), "config/servers.json": text})
+
+        item = self.folder(Builder.source(tmp_path))
+
+        assert "in config/servers.json" in (item.refusal or ""), (
+            f"Expected refusal, got {item!r}"
+        )
+
     def test_escaped_secret_is_refused(self, tmp_path: Path) -> None:
         """The check reads decoded JSON, as the harness will."""
         text = '{"mcpServers": {"a": {"command": "\\u0024{secret:K}"}}}'
@@ -214,13 +243,36 @@ class TestReadingFolders:
     def test_manifest_found_under_another_case_is_kept_once(
         self, tmp_path: Path
     ) -> None:
-        """On Windows ``plugin.json`` also names the ``Plugin.json`` already read."""
-        write(tmp_path, {"Plugin.json": '{"name": "kit"}'})
+        """Where ``plugin.json`` opens ``Plugin.json``, the usual name is written."""
+        root = write(tmp_path, {"Plugin.json": '{"name": "kit"}'})
+        name = "plugin.json" if (root / "plugin.json").is_file() else "Plugin.json"
 
         item = self.folder(Builder.source(tmp_path))
 
-        assert [asset.path for asset in item.assets] == ["kit/Plugin.json"], (
+        assert [asset.path for asset in item.assets] == [f"kit/{name}"], (
             f"Expected one manifest, got {item!r}"
+        )
+
+    def test_canonical_manifest_replaces_another_case(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Imitate a case-insensitive file system on every platform."""
+        root = write(tmp_path, {"Plugin.json": '{"name": "kit"}'})
+        monkeypatch.setattr(
+            "skillsinc.sources._probe",
+            lambda path, *, folder: path == root / "plugin.json" and not folder,
+        )
+        read = SourceReader._asset
+        monkeypatch.setattr(
+            SourceReader,
+            "_asset",
+            staticmethod(lambda _, relative: read(root / "Plugin.json", relative)),
+        )
+
+        item = SourceReader()._folder(Builder.source(tmp_path), root, "kit")
+
+        assert [asset.path for asset in item.assets] == ["kit/plugin.json"], (
+            f"Expected the usual name, got {item!r}"
         )
 
     @pytest.mark.parametrize("name", ["CON", "nul.txt", "kit."])
@@ -338,13 +390,14 @@ class TestPortableFormat:
             f"Expected {reason!r}, got {items!r}"
         )
 
+    @pytest.mark.parametrize("name", ["mcp.json", ".mcp.json"])
     def test_plugin_variable_in_an_apm_package_is_not_a_secret(
-        self, tmp_path: Path
+        self, tmp_path: Path, name: str
     ) -> None:
         """``${PLUGIN_ROOT}`` keeps its meaning where ``${VAR}`` names a secret."""
         server = {"command": "api", "args": ["${PLUGIN_ROOT}"]}
         (tmp_path / "plugin.json").write_text(OPEN)
-        (tmp_path / "mcp.json").write_text(json.dumps({"mcpServers": {"api": server}}))
+        (tmp_path / name).write_text(json.dumps({"mcpServers": {"api": server}}))
 
         items = SourceReader().read(replace(Builder.source(tmp_path), format="apm"))
 
@@ -352,12 +405,12 @@ class TestPortableFormat:
             "refers to ${PLUGIN_ROOT}, which only an installed plugin resolves"
         ], f"Expected the plugin variable refused, got {items!r}"
 
-    @pytest.mark.parametrize("name", ["mcp.json", ".mcp.json"])
-    def test_unreadable_server_file_fails_the_source(
+    @pytest.mark.parametrize("name", ["mcp.json", ".mcp.json", "SKILL.md"])
+    def test_unreadable_file_fails_the_source(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
     ) -> None:
         """A file that cannot be examined is not an absent one."""
-        write(tmp_path, {"plugin.json": OPEN})
+        write(tmp_path, {"plugin.json": OPEN, "skills/deploy/SKILL.md": SKILL})
         stat = Path.stat
 
         def denied(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
@@ -673,8 +726,63 @@ class TestCopyJourneys:
             f"Expected the folder named, got {output}"
         )
 
-    def test_disabling_a_plugin_protects_its_local_edits(
+    @pytest.mark.parametrize("only", [(), ("--destination", "in")])
+    def test_nested_destination_added_later_may_not_enter_a_plugin(
+        self, sandbox: Sandbox, only: tuple[str, ...]
+    ) -> None:
+        """A plugin already in place is protected from the inner destination too."""
+        write(sandbox.library, KIT)
+        notes = sandbox.library / "files/n/x.txt"
+        notes.parent.mkdir(parents=True)
+        notes.write_text("x")
+        configure(sandbox, claude(sandbox), [COPY])
+        sandbox.run("sync")
+        before = tree(sandbox.root)
+        inner = sandbox.root / "skills/kit/hooks"
+        configure(
+            sandbox,
+            {**claude(sandbox), "in": {"profile": "files", "path": inner.as_posix()}},
+            [
+                {**COPY, "destinations": ["target"]},
+                {"include": ["files/*"], "destinations": ["in"]},
+            ],
+        )
+
+        status, output = sandbox.run("sync", *only)
+
+        assert status == 1, f"Expected the inner destination blocked, got {output}"
+        assert "lies inside the plugin destination 'target' copied" in output, (
+            f"Expected the reason, got {output}"
+        )
+        assert tree(sandbox.root) == before, "Expected the plugin untouched"
+
+    def test_damaged_outer_state_does_not_block_a_nested_destination(
         self, sandbox: Sandbox
+    ) -> None:
+        """Another destination's unreadable record is that destination's problem."""
+        inner = sandbox.root / "context"
+        configure(
+            sandbox,
+            {**claude(sandbox), "in": {"profile": "files", "path": inner.as_posix()}},
+            [{"include": ["skills/*"], "destinations": ["target"]}],
+        )
+        sandbox.run("sync")
+        state = sandbox.environment.state_directory / "manifests/target.json"
+        state.write_text("{")
+
+        _, output = sandbox.run("plan", "--json")
+
+        blocked = {
+            entry["name"]: bool(entry["errors"])
+            for entry in json.loads(output)["destinations"]
+        }
+        assert blocked == {"target": True, "in": False}, (
+            f"Expected only the outer destination blocked, got {output}"
+        )
+
+    @pytest.mark.parametrize("split", [False, True])
+    def test_disabling_a_plugin_protects_its_local_edits(
+        self, sandbox: Sandbox, *, split: bool
     ) -> None:
         """Another source's plugin does not overwrite an edit to the disabled one."""
         write(sandbox.library, {**KIT, "state.json": "a"})
@@ -687,7 +795,14 @@ class TestCopyJourneys:
         configure(sandbox, claude(sandbox), [COPY], {"disabled": ["plugins/kit"]})
         config = json.loads(sandbox.config_path.read_text())
         config["sources"]["other"] = {"path": other.as_posix()}
-        config["routes"][0]["sources"].append("other")
+        if split:
+            # The disabled source keeps only a route that expands its plugins
+            config["routes"][0]["sources"] = ["other"]
+            config["routes"].append(
+                {"sources": ["library"], "destinations": ["target"]}
+            )
+        else:
+            config["routes"][0]["sources"].append("other")
         sandbox.config_path.write_text(json.dumps(config))
 
         _, output = sandbox.run("sync")
