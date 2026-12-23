@@ -34,6 +34,8 @@ class PlanSettings:
     verbose: bool
     log_level: str
     log_file: Path | None = None
+    echo: bool = False
+    """Also print what goes to ``log_file``."""
     profiles: tuple[str, ...] = ()
     """Sync profiles named by ``--profile``; empty uses the machine's defaults."""
     trigger: Trigger = Trigger.MANUAL

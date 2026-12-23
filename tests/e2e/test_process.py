@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
+import sys
 from importlib.metadata import version
 from pathlib import Path
 
@@ -413,6 +415,47 @@ class TestScheduling:
         text = log.read_text(encoding="utf-8")
         assert "skillsinc sync" in text, f"Expected a run header in {text}"
         assert "claude" in text, f"Expected the report in {text}"
+
+    def test_echoed_sync_prints_and_logs(self, cli: Cli, library: Path) -> None:
+        """``--echo`` prints the logged report as UTF-8 whatever the locale."""
+        Harnesses.install(cli.home)
+        skill = library / "skills" / "café"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            "---\nname: café\ndescription: Test.\n---\n", encoding="utf-8"
+        )
+        cli.run("init", "--source", str(library))
+        log = cli.state_directory / "sync.log"
+        cli.environment["PYTHONIOENCODING"] = "cp1252"
+
+        result = cli.run("sync", "--log-file", str(log), "--echo")
+
+        text = log.read_text(encoding="utf-8")
+        assert result.status == 1, f"Expected the name refused, got {result!r}"
+        assert "café" in result.stdout, f"Expected UTF-8 text, got {result.stdout}"
+        assert result.stdout in text, f"Expected the printed report in {text}"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="closes POSIX descriptors")
+    @pytest.mark.parametrize("redirect", [">&- 2>&-", "| true"])
+    def test_echo_without_a_reader_still_syncs(
+        self, cli: Cli, library: Path, redirect: str
+    ) -> None:
+        """Missing streams and a broken pipe leave the run and its log intact."""
+        Harnesses.install(cli.home)
+        cli.run("init", "--source", str(library))
+        log = cli.state_directory / "sync.log"
+        code = cli.home / "code"
+        argv = [*cli.command, "sync", "--log-file", str(log), "--echo"]
+        # The delay lets `true` exit first, so the first write breaks
+        script = f"(sleep 0.3; {shlex.join(argv)}; echo $? >code) {redirect}"
+
+        subprocess.run(  # noqa: S602 - the test builds the script
+            script, shell=True, check=False, cwd=cli.home, env=cli.environment
+        )
+
+        assert code.read_text(encoding="utf-8").strip() == "0", "Expected exit 0"
+        text = log.read_text(encoding="utf-8")
+        assert "claude" in text, f"Expected the whole report in {text}"
 
     def test_dry_run_shows_the_launchd_agent(self, cli: Cli) -> None:
         """``schedule install --dry-run`` prints the agent and registers nothing."""

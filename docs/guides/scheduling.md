@@ -36,9 +36,11 @@ skillsinc schedule remove                  # unregister
 
 `$XDG_STATE_HOME` defaults to `~/.local/state` on every platform. The log gets a `--- <time> skillsinc sync` header per run and moves to `sync.log.1` once it passes 1 MiB.
 
+Jobs that write `sync.log` also print the same report and diagnostics (`sync --log-file … --echo`, [decision 0040](../decisions/0040-echo-logged-runs.md)), so a scheduler or wrapper that captures program output can show each run. Schedulers that ignore output are unaffected. Cron jobs only log, because cron mails whatever a job prints. Jobs installed by a version without `--echo` only log until you run `install` again.
+
 How each scheduler behaves:
 
-- **Windows:** a per-user task that needs no administrator rights. It runs `pythonw.exe -P -m skillsinc sync --log-file …`, so no console window opens, skips a run while the previous one is still going, and stops one after 30 minutes. It runs only while you are logged on. Run it now with `Start-ScheduledTask -TaskName 'SkillSinc sync'`. A task registered by the older `Register-SkillSincTask.ps1` script has the same name, so `install` replaces it.
+- **Windows:** a per-user task that needs no administrator rights. It runs `pythonw.exe -P -m skillsinc sync --log-file … --echo`, so no console window opens, skips a run while the previous one is still going, and stops one after 30 minutes. It runs only while you are logged on. Run it now with `Start-ScheduledTask -TaskName 'SkillSinc sync'`. A task registered by the older `Register-SkillSincTask.ps1` script has the same name, so `install` replaces it.
 - **Hotkit:** see [Hotkit](#hotkit) below.
 - **macOS:** the agent is loaded into your login session with `launchctl bootstrap`. Run it now with `launchctl kickstart "gui/$(id -u)/io.github.mikejhill.skillsinc"`.
 - **Linux (systemd):** user timers run only while you are logged in unless lingering is on (`loginctl enable-linger`). Run it now with `systemctl --user start skillsinc.service`.
@@ -55,7 +57,7 @@ skillsinc schedule status --scheduler hotkit
 
 - `install` adds or replaces one entry in the `schedules` array of Hotkit's `config.json` (`HOTKIT_CONFIG_DIR`, else `XDG_CONFIG_HOME\hotkit`, else `~\.config\hotkit`), keeping comments and everything else. Hotkit reloads the file by itself.
 - The entry is named `SkillSinc sync (<COMPUTERNAME>)` and limited to this PC with `machines`, so a config folder shared between PCs gets one entry per PC, and each machine's `install`, `status`, and `remove` touch only its own.
-- It runs `pythonw.exe -P -m skillsinc sync --log-file …` hidden with `run.wait`: every interval (at most 24 days), and 30 seconds after Hotkit starts or the PC wakes. Hotkit skips a trigger while the previous run is still going, and shows a non-zero exit as a failed run. Use *Run Now* in the Schedules window to run it immediately.
+- It runs `pythonw.exe -P -m skillsinc sync --log-file … --echo` hidden with `run.wait`: every interval (at most 24 days), and 30 seconds after Hotkit starts or the PC wakes. Hotkit skips a trigger while the previous run is still going, and shows a non-zero exit as a failed run. Use *Run Now* in the Schedules window to run it immediately.
 - Runs happen only while Hotkit is running, and see Hotkit's environment, so save variables as user variables, as for Task Scheduler.
 
 ### Environment
