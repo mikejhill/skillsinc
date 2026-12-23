@@ -132,6 +132,65 @@ class Environment:
         return self.state_directory / "remotes"
 
 
+class DiskSpelling:
+    """How the disk spells names that may open in another letter case.
+
+    Spellings differ only on file systems that ignore letter case, such as
+    those of Windows and macOS. Each folder is listed once, so an instance is
+    good for as long as nothing in the folders is renamed.
+    """
+
+    def __init__(self) -> None:
+        self._listed: dict[str, dict[str, list[str]]] = {}
+
+    def name(self, folder: Path, name: str) -> str | None:
+        """Return how ``folder`` lists the entry that ``name`` opens, or None."""
+        names = self._names(folder).get(name.casefold(), [])
+        if name in names:
+            return name
+        try:
+            # Links are compared themselves: one may lead nowhere
+            wanted = (folder / name).lstat()
+        except FileNotFoundError:
+            return None
+        return next(
+            (
+                other
+                for other in names
+                if os.path.samestat((folder / other).lstat(), wanted)
+            ),
+            None,
+        )
+
+    def path(self, root: Path, path: str) -> str | None:
+        """Return how the disk spells ``path`` below ``root``.
+
+        None means that it is missing, or that it opens under a name no
+        listing shows, such as a Windows short name.
+        """
+        found: list[str] = []
+        for part in Path(path).parts:
+            try:
+                name = self.name(root.joinpath(*found), part)
+            except (FileNotFoundError, NotADirectoryError):
+                return None
+            if name is None:
+                return None
+            found.append(name)
+        return "/".join(found)
+
+    def _names(self, folder: Path) -> dict[str, list[str]]:
+        """Return the names in ``folder`` by their form without letter case."""
+        # Text, because Windows paths are equal in any letter case
+        key = str(folder)
+        if key not in self._listed:
+            names: dict[str, list[str]] = {}
+            for entry in folder.iterdir():
+                names.setdefault(entry.name.casefold(), []).append(entry.name)
+            self._listed[key] = names
+        return self._listed[key]
+
+
 def destination_file(root: Path, path: str) -> Path:
     """Return the file at destination-relative ``path``.
 

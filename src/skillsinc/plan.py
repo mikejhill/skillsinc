@@ -39,6 +39,8 @@ class Change:
     entry: str = ""
     created_file: bool = False
     executable: bool = False
+    respells: tuple[str, ...] = ()
+    """Owned paths, differing only in letter case, that this path replaces."""
     note: str = ""
 
     @property

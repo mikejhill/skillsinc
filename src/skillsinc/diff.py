@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import stat
 import sys
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -12,7 +14,7 @@ from skillsinc.entries import EntryFile, JsonDocument, Removal, Setting
 from skillsinc.exceptions import ConflictError
 from skillsinc.manifest import Manifest, OwnedBlock
 from skillsinc.models import Digest, EntryOutput, FileOutput
-from skillsinc.paths import destination_file
+from skillsinc.paths import DiskSpelling, destination_file
 from skillsinc.plan import Action, Change
 
 UNMANAGED = "exists but is not managed by SkillSinc; review it, then rerun with --adopt"
@@ -43,7 +45,9 @@ class DestinationDiff:
         self._adopt = adopt
         self._outside = outside
         self._protect_edits = protect_edits
+        self._disk = DiskSpelling()
         self._blocks = ManagedBlock()
+        self._former: dict[str, list[str]] = defaultdict(list)
         self._changes: list[Change] = []
         self._errors: list[str] = []
 
@@ -62,10 +66,15 @@ class DestinationDiff:
         )
         if overlap:
             return (), tuple(f"{path}: {BOTH}" for path in overlap)
+        removed = sorted(set(self._manifest.files) - set(files))
+        for path in removed:
+            self._former[path.casefold()].append(path)
         for path in sorted(files):
             self._guarded(path, lambda p=path: self._desired_file(files[p]))
-        for path in sorted(set(self._manifest.files) - set(files)):
-            self._guarded(path, lambda p=path: self._removed_file(p))
+        respelled = {path for change in self._changes for path in change.respells}
+        for path in removed:
+            if path not in respelled:
+                self._guarded(path, lambda p=path: self._removed_file(p))
         for path in sorted(set(blocks) | set(self._manifest.blocks)):
             sections = sorted(blocks.get(path, ()))
             self._guarded(path, lambda p=path, s=sections: self._block(p, s))
@@ -80,6 +89,14 @@ class DestinationDiff:
         """Plan a file that should exist with ``output``'s content."""
         path = output.path
         current = self._read(path)
+        former = tuple(
+            other
+            for other in self._former.get(path.casefold(), ())
+            if self._same_entry(path, other)
+        )
+        if former:
+            self._respelled_file(output, current, former)
+            return
         owned = self._manifest.files.get(path)
         wanted = Digest.of(output.content)
         if current is None:
@@ -103,6 +120,38 @@ class DestinationDiff:
             self._add(Action.UPDATE, output, found, note)
         elif owned != wanted:
             self._add(Action.TRACK, output, found, "")
+
+    def _respelled_file(
+        self, output: FileOutput, current: bytes | None, former: tuple[str, ...]
+    ) -> None:
+        """Plan a file whose path changed only in letter case since it was written.
+
+        ``former`` names it as it is owned now. Handling both spellings in one
+        change matters: deleting the old one would delete the new one too.
+        """
+        path = output.path
+        note = f"renames {', '.join(former)}"
+        if current is None:
+            self._add(Action.CREATE, output, None, note, former)
+            return
+        found = Digest.of(current)
+        wanted = Digest.of(output.content)
+        owned = {
+            self._manifest.files[name]
+            for name in (path, *former)
+            if name in self._manifest.files
+        }
+        if found not in {*owned, wanted}:
+            if self._refuse_edited_update(path, path):
+                return
+            note += " and overwrites local edits"
+        matches = found == wanted and not self._mode_differs(output)
+        action = (
+            Action.TRACK
+            if matches and self._disk.path(self._root, path) == path
+            else Action.UPDATE
+        )
+        self._add(action, output, found, note, former)
 
     def _removed_file(self, path: str) -> None:
         """Plan an owned file that is no longer desired."""
@@ -308,7 +357,7 @@ class DestinationDiff:
         ``protect_edits`` holds the paths disabled items would render to, so
         edits elsewhere get the ordinary overwrite.
         """
-        if path not in self._protect_edits and self._protect_edits != ALL_PATHS:
+        if not self._protected(path):
             return False
         self._errors.append(
             f"{where}: local edits would be overwritten while disabling resources"
@@ -317,8 +366,53 @@ class DestinationDiff:
         )
         return True
 
+    def _same_entry(self, path: str, other: str) -> bool:
+        """Return True if two spellings of a path name one directory entry.
+
+        Two hard links to one file are two entries, though the file is the
+        same. Where neither spelling exists there is nothing to tell apart.
+
+        Raises:
+            ConflictError: If ``other`` is no longer a plain file.
+        """
+        self._check_path(other)
+        first = self._disk.path(self._root, path)
+        second = self._disk.path(self._root, other)
+        if first is None or second is None:
+            return not any(
+                os.path.lexists(destination_file(self._root, name))
+                for name in (path, other)
+            )
+        return first == second
+
+    def _protected(self, path: str) -> bool:
+        """Return True if ``protect_edits`` holds ``path`` in any spelling.
+
+        An item may have been renamed since it wrote the file. Another letter
+        case counts only where the disk ignores it.
+        """
+        if path in self._protect_edits or self._protect_edits == ALL_PATHS:
+            return True
+        others = [
+            other
+            for other in self._protect_edits
+            if other.casefold() == path.casefold()
+        ]
+        if not others:
+            # The usual case, and it needs no permission to list folders
+            return False
+        spelled = self._disk.path(self._root, path)
+        return spelled is not None and any(
+            self._disk.path(self._root, other) == spelled for other in others
+        )
+
     def _add(
-        self, action: Action, output: FileOutput, expected: str | None, note: str
+        self,
+        action: Action,
+        output: FileOutput,
+        expected: str | None,
+        note: str,
+        respells: tuple[str, ...] = (),
     ) -> None:
         """Record a whole-file change."""
         self._changes.append(
@@ -329,6 +423,7 @@ class DestinationDiff:
                 content=output.content,
                 owned_digest=Digest.of(output.content),
                 executable=output.executable,
+                respells=respells,
                 note=note,
             )
         )
