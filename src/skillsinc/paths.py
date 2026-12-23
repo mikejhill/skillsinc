@@ -141,7 +141,7 @@ class DiskSpelling:
     """
 
     def __init__(self) -> None:
-        self._listed: dict[Path, dict[str, list[str]]] = {}
+        self._listed: dict[str, dict[str, list[str]]] = {}
 
     def name(self, folder: Path, name: str) -> str | None:
         """Return how ``folder`` lists the entry that ``name`` opens, or None."""
@@ -181,12 +181,14 @@ class DiskSpelling:
 
     def _names(self, folder: Path) -> dict[str, list[str]]:
         """Return the names in ``folder`` by their form without letter case."""
-        if folder not in self._listed:
+        # Text, because Windows paths are equal in any letter case
+        key = str(folder)
+        if key not in self._listed:
             names: dict[str, list[str]] = {}
             for entry in folder.iterdir():
                 names.setdefault(entry.name.casefold(), []).append(entry.name)
-            self._listed[folder] = names
-        return self._listed[folder]
+            self._listed[key] = names
+        return self._listed[key]
 
 
 def destination_file(root: Path, path: str) -> Path:

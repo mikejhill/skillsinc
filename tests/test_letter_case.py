@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Iterator
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 from tests.conftest import Sandbox
@@ -230,6 +230,44 @@ class TestRespelledFile:
 
         assert errors == (), f"Expected no refusal, got {errors!r}"
         assert [item.action for item in changes] == [Action.UPDATE], f"Got {changes!r}"
+
+    def test_ordinary_edit_needs_no_folder_listing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A folder that may be opened but not listed syncs as before."""
+        (tmp_path / NEW).write_bytes(b"edited")
+
+        def denied(folder: Path) -> Iterator[Path]:
+            raise PermissionError(folder)
+
+        monkeypatch.setattr(Path, "iterdir", denied)
+
+        changes, errors = self.compare(
+            tmp_path, protect=frozenset({"other"}), owned={NEW: Digest.of(b"old")}
+        )
+
+        assert errors == (), f"Expected no refusal, got {errors!r}"
+        assert [item.action for item in changes] == [Action.UPDATE], f"Got {changes!r}"
+
+    def test_sibling_folders_are_listed_separately(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Windows paths compare equal in any letter case; folders may differ."""
+        listing = {"A": "one", "a": "two"}
+        monkeypatch.setattr(
+            PureWindowsPath,
+            "iterdir",
+            lambda folder: iter([folder / listing[folder.name]]),
+            raising=False,
+        )
+        disk = DiskSpelling()
+
+        found = [
+            disk._names(PureWindowsPath(name))  # ty: ignore[invalid-argument-type]
+            for name in listing
+        ]
+
+        assert found == [{"one": ["one"]}, {"two": ["two"]}], f"Got {found}"
 
     def test_folder_is_listed_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

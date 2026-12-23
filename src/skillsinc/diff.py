@@ -393,11 +393,17 @@ class DestinationDiff:
         """
         if path in self._protect_edits or self._protect_edits == ALL_PATHS:
             return True
-        spelled = self._disk.path(self._root, path)
-        return spelled is not None and any(
-            self._disk.path(self._root, other) == spelled
+        others = [
+            other
             for other in self._protect_edits
             if other.casefold() == path.casefold()
+        ]
+        if not others:
+            # The usual case, and it needs no permission to list folders
+            return False
+        spelled = self._disk.path(self._root, path)
+        return spelled is not None and any(
+            self._disk.path(self._root, other) == spelled for other in others
         )
 
     def _add(
