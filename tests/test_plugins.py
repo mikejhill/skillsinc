@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -169,6 +170,72 @@ class TestReadingFolders:
         assert allowed.refusal is None, f"Expected a copy, got {allowed!r}"
         assert "mcp" in (refused.refusal or ""), f"Expected refusal, got {refused!r}"
 
+    def test_remote_library_may_copy_servers(self, tmp_path: Path) -> None:
+        """``mcp`` governs APM packages only, though every remote defaults it off."""
+        write(tmp_path, {**KIT, ".mcp.json": '{"api": {"command": "api"}}'})
+
+        item = self.folder(replace(Builder.source(tmp_path), mcp=False))
+
+        assert item.refusal is None, f"Expected a copy, got {item!r}"
+
+    @pytest.mark.parametrize(
+        "files",
+        [
+            {"MCP.json": "{}"},
+            {CLAUDE: '{"mcp\\u0053ervers": {}}'},
+            {CLAUDE: '{"mcpServers": {},}'},
+        ],
+    )
+    def test_odd_spellings_do_not_bypass_the_mcp_switch(
+        self, tmp_path: Path, files: dict[str, str]
+    ) -> None:
+        """Letter case, JSON escapes, and broken JSON all count as servers."""
+        for name, text in {"plugin.json": '{"name": "kit"}', **files}.items():
+            path = tmp_path / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(text)
+        source = replace(Builder.source(tmp_path), format="apm", mcp=False)
+
+        item = self.folder(source)
+
+        assert "mcp" in (item.refusal or ""), f"Expected refusal, got {item!r}"
+
+    def test_escaped_secret_is_refused(self, tmp_path: Path) -> None:
+        """The check reads decoded JSON, as the harness will."""
+        text = '{"mcpServers": {"a": {"command": "\\u0024{secret:K}"}}}'
+        write(tmp_path, {**KIT, ".mcp.json": text})
+
+        item = self.folder(Builder.source(tmp_path))
+
+        assert "uses ${secret:NAME}" in (item.refusal or ""), (
+            f"Expected refusal, got {item!r}"
+        )
+
+    def test_manifest_found_under_another_case_is_kept_once(
+        self, tmp_path: Path
+    ) -> None:
+        """On Windows ``plugin.json`` also names the ``Plugin.json`` already read."""
+        write(tmp_path, {"Plugin.json": '{"name": "kit"}'})
+
+        item = self.folder(Builder.source(tmp_path))
+
+        assert [asset.path for asset in item.assets] == ["kit/Plugin.json"], (
+            f"Expected one manifest, got {item!r}"
+        )
+
+    @pytest.mark.parametrize("name", ["CON", "nul.txt", "kit."])
+    def test_refuses_names_windows_cannot_create(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        """An APM manifest can name a folder no checkout could hold."""
+        (tmp_path / "plugin.json").write_text(json.dumps({"name": name}))
+
+        item = self.folder(replace(Builder.source(tmp_path), format="apm"))
+
+        assert "Windows cannot use" in (item.refusal or ""), (
+            f"Expected {name} refused, got {item!r}"
+        )
+
     def test_relocated_components_stop_only_expansion(self, tmp_path: Path) -> None:
         """A manifest SkillSinc cannot expand is still fine to copy."""
         write(tmp_path, {CLAUDE: '{"name": "kit", "skills": "./s"}'})
@@ -270,6 +337,38 @@ class TestPortableFormat:
         assert reason in (items["mcp/api"].refusal or ""), (
             f"Expected {reason!r}, got {items!r}"
         )
+
+    def test_plugin_variable_in_an_apm_package_is_not_a_secret(
+        self, tmp_path: Path
+    ) -> None:
+        """``${PLUGIN_ROOT}`` keeps its meaning where ``${VAR}`` names a secret."""
+        server = {"command": "api", "args": ["${PLUGIN_ROOT}"]}
+        (tmp_path / "plugin.json").write_text(OPEN)
+        (tmp_path / "mcp.json").write_text(json.dumps({"mcpServers": {"api": server}}))
+
+        items = SourceReader().read(replace(Builder.source(tmp_path), format="apm"))
+
+        assert [item.refusal for item in items] == [
+            "refers to ${PLUGIN_ROOT}, which only an installed plugin resolves"
+        ], f"Expected the plugin variable refused, got {items!r}"
+
+    @pytest.mark.parametrize("name", ["mcp.json", ".mcp.json"])
+    def test_unreadable_server_file_fails_the_source(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+    ) -> None:
+        """A file that cannot be examined is not an absent one."""
+        write(tmp_path, {"plugin.json": OPEN})
+        stat = Path.stat
+
+        def denied(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+            if path.name == name:
+                raise PermissionError(name)
+            return stat(path, follow_symlinks=follow_symlinks)
+
+        monkeypatch.setattr(Path, "stat", denied)
+
+        with pytest.raises(SourceError, match=name):
+            self.read(tmp_path)
 
     def test_server_file_needs_its_container(self, tmp_path: Path) -> None:
         """Unlike ``.mcp.json``, the open format has no bare server map."""
@@ -416,6 +515,9 @@ class TestRoutes:
             (("plugins/kit",), False),
             (("plugins/kit/skills/*",), False),
             (("*/kit",), False),
+            (("plugins/kit/*/?",), False),
+            (("plugins/kit/*/???",), False),
+            (("plugins/kit/*/[!a]*",), False),
         ],
     )
     def test_drops_plugin_only_when_every_item_is_excluded(
@@ -518,6 +620,99 @@ class TestCopyJourneys:
         assert status == 1, f"Expected a blocked destination, got {output}"
         assert "both write into this folder" in output, f"Expected why, got {output}"
         assert not sandbox.root.exists(), "Expected nothing written"
+
+    def test_identical_skill_file_is_still_a_clash(self, sandbox: Sandbox) -> None:
+        """Equal bytes do not make a skill and a plugin the same item."""
+        write(sandbox.library, {**KIT, "SKILL.md": SKILL})
+        skill = sandbox.library / "skills/kit/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(SKILL, newline="\n")
+        configure(sandbox, claude(sandbox), [{"plugins": "copy"}])
+
+        status, output = sandbox.run("sync")
+
+        assert (status, "both write into this folder" in output) == (1, True), (
+            f"Expected a clash, got {output}"
+        )
+
+    def test_same_plugin_from_two_sources_is_delivered_once(
+        self, sandbox: Sandbox
+    ) -> None:
+        """Identical copies agree, as identical items of other kinds do."""
+        write(sandbox.library, KIT)
+        other = sandbox.environment.home / "other"
+        write(other, KIT)
+        configure(sandbox, claude(sandbox), [COPY])
+        config = json.loads(sandbox.config_path.read_text())
+        config["sources"]["other"] = {"path": other.as_posix()}
+        config["routes"][0]["sources"].append("other")
+        sandbox.config_path.write_text(json.dumps(config))
+
+        same, _ = sandbox.run("sync")
+        write(other, {"extra.txt": "x"})
+        differs, output = sandbox.run("sync")
+
+        assert (same, differs) == (0, 1), f"Expected only the second to clash: {output}"
+
+    def test_nested_destination_may_not_enter_a_copied_plugin(
+        self, sandbox: Sandbox
+    ) -> None:
+        """Even an unused subfolder belongs to the plugin."""
+        write(sandbox.library, KIT)
+        inner = sandbox.root / "skills/kit/hooks"
+        configure(
+            sandbox,
+            {**claude(sandbox), "in": {"profile": "files", "path": inner.as_posix()}},
+            [{**COPY, "destinations": ["target"]}],
+        )
+
+        status, output = sandbox.run("plan")
+
+        assert status == 1, f"Expected a blocked destination, got {output}"
+        assert "skills/kit: lies inside or around destination 'in'" in output, (
+            f"Expected the folder named, got {output}"
+        )
+
+    def test_disabling_a_plugin_protects_its_local_edits(
+        self, sandbox: Sandbox
+    ) -> None:
+        """Another source's plugin does not overwrite an edit to the disabled one."""
+        write(sandbox.library, {**KIT, "state.json": "a"})
+        other = sandbox.environment.home / "other"
+        write(other, {**KIT, "state.json": "b"})
+        configure(sandbox, claude(sandbox), [COPY])
+        sandbox.run("sync")
+        state = sandbox.root / "skills/kit/state.json"
+        state.write_text("edited")
+        configure(sandbox, claude(sandbox), [COPY], {"disabled": ["plugins/kit"]})
+        config = json.loads(sandbox.config_path.read_text())
+        config["sources"]["other"] = {"path": other.as_posix()}
+        config["routes"][0]["sources"].append("other")
+        sandbox.config_path.write_text(json.dumps(config))
+
+        _, output = sandbox.run("sync")
+
+        assert state.read_text() == "edited", f"Expected the edit kept, got {output}"
+
+    def test_one_destination_plans_like_all_of_them(self, sandbox: Sandbox) -> None:
+        """``--destination`` still knows another route copies the plugin."""
+        write(sandbox.library, {CLAUDE: '{"name": "kit", "skills": "./s"}'})
+        agents = sandbox.environment.home / "agents"
+        configure(
+            sandbox,
+            {
+                **claude(sandbox),
+                "agents": {"profile": "agents", "path": agents.as_posix()},
+            },
+            [
+                {"destinations": ["agents"], "exclude": ["plugins/kit/*"]},
+                {**COPY, "destinations": ["target"]},
+            ],
+        )
+
+        status, output = sandbox.run("plan", "--destination", "agents")
+
+        assert status == 0, f"Expected the plan to work, got {output}"
 
     def test_unexpandable_plugin_blocks_only_expanding_routes(
         self, sandbox: Sandbox

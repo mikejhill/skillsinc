@@ -23,8 +23,8 @@ from skillsinc.schedule import parse_interval
 CONFIG_VERSION: Final = 1
 DEFAULT_EXCLUDE: Final = (".*", "INTENT.md", "*.intent.md", "__pycache__", "*.pyc")
 ALL_ITEMS: Final = ("*/*",)
-# A name no item can have, standing for an unknown one in pattern checks
-ANY_NAME: Final = "\0"
+# Names no item can have; a pattern without a class matching both matches any name
+ANY_NAMES: Final = ("\0", "\0\0\0")
 PLUGINS: Final = "plugins"
 # How a route delivers plugins (decision 0039)
 EXPAND: Final = "expand"
@@ -92,6 +92,12 @@ class RemoteConfig:
         digest = hashlib.sha256(f"{self.url}\n{self.ref or ''}".encode()).hexdigest()
         safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)
         return f"{safe}-{digest[:12]}"
+
+
+def creatable(name: str) -> bool:
+    """Return True if every platform, Windows included, can create ``name``."""
+    stem = name.partition(".")[0].upper()
+    return not name.endswith(".") and stem not in RESERVED_NAMES
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,7 +182,11 @@ class RouteConfig:
         """
         return all(
             any(
-                fnmatchcase(f"{PLUGINS}/{plugin}/{kind}/{ANY_NAME}", pattern)
+                "[" not in pattern
+                and all(
+                    fnmatchcase(f"{PLUGINS}/{plugin}/{kind}/{name}", pattern)
+                    for name in ANY_NAMES
+                )
                 for pattern in self.exclude
             )
             for kind in Kind
@@ -646,11 +656,7 @@ class ConfigLoader:
                     " a plugin itself cannot be renamed"
                 )
                 raise ConfigurationError(msg)
-            if (
-                not valid_name(new)
-                or new.endswith(".")
-                or new.split(".")[0].upper() in RESERVED_NAMES
-            ):
+            if not valid_name(new) or not creatable(new):
                 msg = (
                     f"{where}.{selector}: invalid name {new!r}; use letters, digits,"
                     " '.', '_', and '-', starting with a letter or digit, not ending"

@@ -254,7 +254,7 @@ By default a plugin is expanded into skills, agents, prompts, and MCP servers, c
 - **Selectors.** `plugins/<plugin>` names the folder, and `plugins/<plugin>/*` matches it too. Other items a copying route selects are delivered as usual; it never expands a plugin.
 - **One form per destination.** If one route copies a plugin to a destination and another would expand it there, only the copy is delivered.
 - **Contents.** The source's `exclude` applies, except that plugin manifests, `.mcp.json`, and `.lsp.json` are always copied. Files a plugin writes into its own folder are not SkillSinc's and stay.
-- **Skipped plugins.** A folder without a plugin manifest is skipped, and so is one whose manifest or server file uses `${secret:NAME}`, because nothing would fill it in.
+- **Skipped plugins.** A folder without a plugin manifest, or named like a Windows device (`CON`), is skipped, and so is one whose manifest or server file uses `${secret:NAME}`, because nothing would fill it in.
 - **Name clashes.** A plugin and a skill with the same name block a `claude` destination, because both need `skills/<name>/`.
 - **Relocated components.** A manifest that moves `skills`, `agents`, `commands`, or `mcpServers` cannot be expanded but can be copied. Every other route from that source stays blocked until it excludes `plugins/<plugin>/*`.
 - **Trust.** A copied plugin runs its code in the harness. Copy only from sources you trust, above all remote ones that update by themselves.

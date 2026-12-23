@@ -54,7 +54,7 @@ Items whose files (skill assets included) refer to `${CLAUDE_PLUGIN_ROOT}`, anot
 
 ### Agent Plugins format
 
-A root `plugin.json` whose `$schema` starts with `https://agent-plugins.org/schemas/1.` marks a plugin in the open [Agent Plugins](https://agent-plugins.org/specification) format ([decision 0039](../decisions/0039-copied-plugins-and-agent-plugins.md), **requires 0.15.0 or later**). It expands like the table above, with these differences:
+A root `plugin.json` whose `$schema` starts with `https://agent-plugins.org/schemas/1.` marks a plugin in the open [Agent Plugins](https://agent-plugins.org/specification) format ([decision 0039](../decisions/0039-copied-plugins-and-agent-plugins.md), **requires 0.15.0 or later**). It expands like the table above, so upgrading to 0.15.0 can deliver servers and skills that were losses before. The differences:
 
 - Servers come from `mcp.json`, and `streamable-http` becomes `http`. If the plugin also has `.mcp.json` for Claude Code, `mcp.json` wins, and `.mcp.json` is a loss only if it names a server `mcp.json` lacks.
 - A server that runs a file from the plugin's folder is skipped, as is any item that uses `${PLUGIN_ROOT}` or `${PLUGIN_DATA}`.

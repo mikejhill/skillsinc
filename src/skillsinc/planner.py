@@ -318,7 +318,10 @@ class Planner:
         unmatched: list[tuple[str, str]] = []
         for name in names:
             source = config.sources[name]
-            copies = any(route.copies and name in route.sources for route in routes)
+            # Every active route counts, so ``--destination`` reads plugins alike
+            copies = any(
+                route.copies and name in route.sources for route in config.routes
+            )
             try:
                 found = self._reader.read(replace(source, copies=copies))
             except SourceError as err:
@@ -507,11 +510,14 @@ class Planner:
         errors: list[str] = []
         for label, folder in sorted(desired.folders.items()):
             prefix = f"{folder}/".casefold()
+            # Another source may deliver the same plugin, file for file
             others = {
                 other
                 for path, labels in desired.contributors.items()
-                if path.casefold().startswith(prefix) and label not in labels
+                if path.casefold().startswith(prefix)
                 for other in labels
+                if other != label
+                and (label not in labels or desired.folders.get(other) != folder)
             }
             errors.extend(
                 f"{folder}/: {label} and {other} both write into this folder;"
@@ -547,6 +553,7 @@ class Planner:
             *desired.files,
             *desired.blocks,
             *desired.entries,
+            *desired.folders.values(),
             *manifest.files,
             *manifest.blocks,
             *manifest.entries,
@@ -584,8 +591,7 @@ class Planner:
         for name in sorted({name for route in routes for name in route.sources}):
             source = config.sources[name]
             for item in items.get(name, ()):
-                # A copied plugin shares no file, so it needs no protection
-                if item.kind is Kind.PLUGIN or not source.disables(item):
+                if not source.disables(item):
                     continue
                 if item.error is not None:
                     return ALL_PATHS

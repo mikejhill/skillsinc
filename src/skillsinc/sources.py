@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -21,7 +22,7 @@ from skillsinc.apm import (
     ApmServer,
     package_files,
 )
-from skillsinc.config import SourceConfig
+from skillsinc.config import SourceConfig, creatable
 from skillsinc.entries import JsonDocument
 from skillsinc.exceptions import (
     FrontmatterError,
@@ -836,8 +837,10 @@ class SourceReader:
         harness needs to load the plugin at all.
         """
         assets = {asset.path: asset for asset in self._assets(source, root, entry=None)}
+        # Windows and macOS find ``Plugin.json`` under ``plugin.json`` too
+        found = {path.casefold() for path in assets}
         for path in PLUGIN_ESSENTIAL:
-            if path not in assets and _probe(root / path, folder=False):
+            if path not in found and _probe(root / path, folder=False):
                 assets[path] = self._asset(root / path, path)
         return Customization(
             Kind.PLUGIN,
@@ -850,28 +853,44 @@ class SourceReader:
                 for path, asset in sorted(assets.items())
             ),
             plugin=plugin,
-            refusal=self._folder_refusal(source, assets),
+            refusal=self._folder_refusal(source, plugin, assets),
         )
 
     def _folder_refusal(
-        self, source: SourceConfig, assets: Mapping[str, Asset]
+        self, source: SourceConfig, plugin: str, assets: Mapping[str, Asset]
     ) -> str | None:
-        """Return why a plugin's folder cannot be copied, or None if it can."""
-        manifests = [path for path in PLUGIN_MANIFESTS if path in assets]
+        """Return why a plugin's folder cannot be copied, or None if it can.
+
+        File names are compared ignoring letter case, as some harness's file
+        system may, so an odd spelling cannot slip past a check.
+        """
+        if not creatable(plugin):
+            return "has a name Windows cannot use for a folder; rename the plugin"
+        manifests = [path for path in assets if path.casefold() in PLUGIN_MANIFESTS]
         if not manifests:
             return (
                 "has no plugin manifest (such as .claude-plugin/plugin.json or"
                 " plugin.json), so no harness would load the copied folder"
             )
-        servers = [path for path in PLUGIN_SERVER_FILES if path in assets]
+        servers = [path for path in assets if path.casefold() in PLUGIN_SERVER_FILES]
         for path in (*manifests, *servers):
-            text = assets[path].content.decode("utf-8", errors="replace")
-            if SecretStore.references(text):
+            content = assets[path].content
+            try:
+                data = JsonDocument.load(content)
+            except (UnicodeDecodeError, ValueError):
+                # Checked as text; a lenient harness might still read it
+                text = content.decode("utf-8", errors="replace")
+                data = {"mcpServers" if "mcpServers" in text else "": text}
+            if SecretStore.references(data):
                 return (
                     f"uses ${{secret:NAME}} in {path}, which SkillSinc fills in"
                     ' only for expanded plugins; use "plugins": "expand"'
                 )
-            if not source.mcp and (path in servers or '"mcpServers"' in text):
+            if (
+                source.format == "apm"
+                and not source.mcp
+                and (path in servers or "mcpServers" in data)
+            ):
                 return self._mcp_off(source)
         return None
 
@@ -941,13 +960,16 @@ class SourceReader:
         """Read a plugin's MCP servers, adding a file it ignores to ``unsynced``."""
         servers = root / PLUGIN_SERVERS
         open_servers = root / PORTABLE_SERVERS
-        if portable and open_servers.is_file():
+        if portable and _probe(open_servers, folder=False):
             # The open format's servers win; a vendor copy may repeat them
             names = self._server_names(open_servers)
-            if servers.is_file() and not self._server_names(servers) <= names:
+            if (
+                _probe(servers, folder=False)
+                and not self._server_names(servers) <= names
+            ):
                 unsynced.append(PLUGIN_SERVERS)
             servers = open_servers
-        if not servers.is_file():
+        if not _probe(servers, folder=False):
             return []
         if source.format != "apm" or source.mcp:
             return self._plugin_servers(source, servers)
@@ -992,7 +1014,9 @@ class SourceReader:
                 if not isinstance(written, dict):
                     msg = f"{path}: MCP server '{name}' must be a JSON object"
                     raise SourceError(msg)  # noqa: TRY301 — recorded per item below
-                refusal, server = self._apm_variables(source, written)
+                refusal, server = None, written
+                if not (portable and PORTABLE_VARIABLE.search(json.dumps(written))):
+                    refusal, server = self._apm_variables(source, written)
                 if portable and refusal is None:
                     refusal, server = self._portable_server(server, path.parent)
                 if refusal is not None:
