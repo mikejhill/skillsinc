@@ -2,7 +2,7 @@
 
 This record adds a generic kind for folders and files that SkillSinc copies without understanding, and a profile that places them in any directory. It is for anyone delivering content that no harness reads natively, such as skill context files, templates, or snippets.
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [decision 0039](0039-copied-plugins-and-agent-plugins.md)
 - **Date:** 2026-12-18
 
 ## Context

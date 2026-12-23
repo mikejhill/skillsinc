@@ -41,6 +41,7 @@ class Kind(StrEnum):
     RESOURCE = "resources"
     HOOK = "hooks"
     FILES = "files"
+    PLUGIN = "plugins"
 
 
 class Support(StrEnum):
@@ -75,8 +76,8 @@ class Document:
 
     MCP server and hook definitions are JSON files: ``frontmatter`` holds the
     parsed object and ``body`` is empty. A resource is copied as written, so
-    only ``raw`` is set. A ``files`` item keeps its bytes in its assets, so
-    its document is empty.
+    only ``raw`` is set. A ``files`` item or a copied plugin keeps its bytes in
+    its assets, so its document is empty.
     """
 
     frontmatter: Frontmatter
@@ -94,6 +95,8 @@ class Customization:
     routed to is blocked, and other destinations sync normally. ``notes`` are
     accepted adjustments, such as a corrected skill name, reported with the
     plan. ``renamed_by`` is the ``sources.<name>.rename`` key that renamed it.
+    ``unexpanded``, on a copied plugin, is why its parts could not be read as
+    items: only routes that copy the plugin can deliver it.
     """
 
     kind: Kind
@@ -108,6 +111,7 @@ class Customization:
     error: str | None = None
     notes: tuple[str, ...] = ()
     renamed_by: str | None = None
+    unexpanded: str | None = None
 
     @property
     def selector(self) -> str:
@@ -170,6 +174,8 @@ class Rendering:
     unsupported: str | None = None
     identity: str | None = None
     """A name the harness must see only once per destination, such as a subagent's."""
+    folder: str | None = None
+    """A folder no other item may write into, such as a copied plugin's."""
 
     @classmethod
     def refuse(cls, reason: str) -> Rendering:

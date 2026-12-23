@@ -46,6 +46,7 @@ LAYERS = {
     "e2e": "e2e",
     "perf": "perf",
     "test_journeys.py": "integration",
+    "test_plugins.py": "integration",
     "test_resource_disable.py": "integration",
 }
 

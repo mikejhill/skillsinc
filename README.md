@@ -114,7 +114,7 @@ my-agent-library/
 ├── resources/<name>.md               # reference files, copied as written
 ├── hooks/<name>.json                 # one Copilot CLI hook file per file
 ├── files/<name>                      # folders or files copied as-is by a files destination
-└── plugins/<plugin>/                 # Claude Code plugin layout, expanded into the kinds above
+└── plugins/<plugin>/                 # Claude Code or Agent Plugins layout, expanded or copied whole
 ```
 
 A library can also live in a Git repository, public or private. Name it instead of a path, and SkillSinc keeps a cached checkout current at the cost of one `git ls-remote` per run, serving the last good copy if the remote is unreachable (**requires 0.5.0 or later**):
@@ -127,7 +127,7 @@ See [remote sources](docs/guides/configuration.md#remote-sources).
 
 An [APM](https://github.com/microsoft/apm) package (`apm.yml` with `.apm/`, a `SKILL.md`, `skills/`, or a plugin) can be a source too: add `"format": "apm"` to a path or repository source (**requires 0.12.0 or later**). See [APM packages](docs/guides/configuration.md#apm-packages).
 
-Instructions are scoped with Copilot's `applyTo` or Claude Code's `paths`; SkillSinc converts either for each harness. `INTENT.md`, `*.intent.md`, and hidden files are never distributed. A plugin's `skills/`, `agents/`, `commands/`, and `.mcp.json` are synced as skills, agents, prompts, and MCP servers; everything else in it (hooks, scripts, LSP servers) is reported as a loss. See [decision 0005](docs/decisions/0005-plugins-expand-into-kinds.md).
+Instructions are scoped with Copilot's `applyTo` or Claude Code's `paths`; SkillSinc converts either for each harness. `INTENT.md`, `*.intent.md`, and hidden files are never distributed. A plugin's `skills/`, `agents/`, `commands/`, and `.mcp.json` are synced as skills, agents, prompts, and MCP servers; everything else in it (hooks, scripts, LSP servers) is reported as a loss. Plugins in the open [Agent Plugins](https://agent-plugins.org) format are read the same way. To deliver a plugin with its code intact, such as a Claude Code mod, set `"plugins": "copy"` on a route (**requires 0.15.0 or later**); see [copy whole plugins](docs/guides/configuration.md#copy-whole-plugins).
 
 ## What each harness receives
 
@@ -140,7 +140,7 @@ Instructions are scoped with Copilot's `applyTo` or Claude Code's `paths`; Skill
 | `agents`  | `skills/` | —                            | —                    | —                    | —                              | —                                     | —                       |
 | `generic` | verbatim  | verbatim                     | verbatim             | verbatim             | verbatim                       | verbatim                              | verbatim                |
 
-A `files` destination receives only `files/<name>` items, copied to `<path>/<name>`; it may sit inside another destination, such as `~/.agents/context` (**requires 0.14.0 or later**). An organization can ship hooks, instructions, and context folders to every user from one library: see [`examples/organization-library`](examples/organization-library). Run `skillsinc harnesses` for the same table. See [harness profiles](docs/guides/harness-profiles.md) for exact conversions.
+A `files` destination receives only `files/<name>` items and copied plugins, at `<path>/<name>`; it may sit inside another destination, such as `~/.agents/context` (**requires 0.14.0 or later**). An organization can ship hooks, instructions, and context folders to every user from one library: see [`examples/organization-library`](examples/organization-library). Run `skillsinc harnesses` for the same table. See [harness profiles](docs/guides/harness-profiles.md) for exact conversions.
 
 ## Commands
 
@@ -200,6 +200,7 @@ to retire a destination or remove distributed content deliberately.
 - [Decision: remote Git sources](docs/decisions/0019-remote-git-sources.md)
 - [Decision: project configurations](docs/decisions/0021-project-configurations.md)
 - [Decision: the files kind and profile](docs/decisions/0037-files-kind-and-profile.md)
+- [Decision: copied plugins and the Agent Plugins format](docs/decisions/0039-copied-plugins-and-agent-plugins.md)
 - [Decision: Codex hooks and current hook events](docs/decisions/0038-codex-hooks.md)
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 

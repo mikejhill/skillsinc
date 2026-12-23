@@ -55,7 +55,9 @@ class TestAgentsProfile:
 class TestGenericProfile:
     """Generic copies use authored file names without conversion."""
 
-    @pytest.mark.parametrize("kind", [kind for kind in Kind if kind is not Kind.FILES])
+    @pytest.mark.parametrize(
+        "kind", [kind for kind in Kind if kind not in {Kind.FILES, Kind.PLUGIN}]
+    )
     def test_copies_each_kind_verbatim(self, kind: Kind) -> None:
         """Preserve bytes and original names for every customization kind."""
         item = Builder.item(kind)
@@ -107,13 +109,15 @@ class TestFilesProfile:
             ("acme/bin/run.sh", b"run", True),
         ], f"Expected the folder at its name, got {result!r}"
 
-    @pytest.mark.parametrize("kind", [kind for kind in Kind if kind is not Kind.FILES])
+    @pytest.mark.parametrize(
+        "kind", [kind for kind in Kind if kind not in {Kind.FILES, Kind.PLUGIN}]
+    )
     def test_refuses_every_other_kind(self, kind: Kind) -> None:
         """Only files items belong in a files destination."""
         result = FilesProfile().render(Builder.item(kind))
 
         assert result.unsupported == (
-            f"a files destination holds only files items, not {kind}"
+            f"a files destination holds only files items and copied plugins, not {kind}"
         ), f"Expected refusal, got {result!r}"
 
     def test_needs_an_explicit_path(self, environment: Environment) -> None:

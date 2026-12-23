@@ -15,7 +15,14 @@ from skillsinc.config import NESTABLE, Config, DestinationConfig, RouteConfig
 from skillsinc.diff import ALL_PATHS, DestinationDiff
 from skillsinc.exceptions import ConfigurationError, SourceError
 from skillsinc.manifest import Manifest, ManifestStore
-from skillsinc.models import Customization, Digest, EntryOutput, FileOutput
+from skillsinc.models import (
+    Customization,
+    Digest,
+    EntryOutput,
+    FileOutput,
+    Kind,
+    Rendering,
+)
 from skillsinc.paths import Environment
 from skillsinc.plan import Change, DestinationPlan, Plan, Skip
 from skillsinc.profiles.registry import ProfileRegistry
@@ -87,6 +94,8 @@ class DesiredState:
     notes: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     identities: dict[str, str] = field(default_factory=dict)
+    folders: dict[str, str] = field(default_factory=dict)
+    """Each folder one item owns alone, by the item's label."""
 
 
 class Planner:
@@ -309,13 +318,20 @@ class Planner:
         unmatched: list[tuple[str, str]] = []
         for name in names:
             source = config.sources[name]
+            copies = any(route.copies and name in route.sources for route in routes)
             try:
-                found = self._reader.read(source)
+                found = self._reader.read(replace(source, copies=copies))
             except SourceError as err:
                 logger.warning("%s", err)
                 failures[name] = str(err)
                 continue
-            items[name] = tuple(item for item in found if source.includes(item))
+            # A plugin that cannot be expanded blocks routes whatever they select,
+            # because the items it would have given them are unknown
+            items[name] = tuple(
+                item
+                for item in found
+                if source.includes(item) or item.unexpanded is not None
+            )
             unmatched.extend(
                 (
                     name,
@@ -413,6 +429,7 @@ class Planner:
 
         desired = self._render(config, destination, own_routes, items, covers)
         desired.errors.extend(self._shadowed(desired))
+        desired.errors.extend(self._intruders(desired))
         if desired.errors:
             return DestinationPlan(destination, errors=tuple(desired.errors))
 
@@ -480,6 +497,29 @@ class Planner:
                     break
         return errors
 
+    @staticmethod
+    def _intruders(desired: DesiredState) -> list[str]:
+        """Return errors for items that write into a folder another item owns.
+
+        A copied plugin and a skill of the same name would both land in
+        ``skills/<name>/`` and merge into something neither author wrote.
+        """
+        errors: list[str] = []
+        for label, folder in sorted(desired.folders.items()):
+            prefix = f"{folder}/".casefold()
+            others = {
+                other
+                for path, labels in desired.contributors.items()
+                if path.casefold().startswith(prefix) and label not in labels
+                for other in labels
+            }
+            errors.extend(
+                f"{folder}/: {label} and {other} both write into this folder;"
+                " rename one of them or exclude it here"
+                for other in sorted(others)
+            )
+        return errors
+
     def _nested_writes(
         self,
         config: Config,
@@ -544,7 +584,8 @@ class Planner:
         for name in sorted({name for route in routes for name in route.sources}):
             source = config.sources[name]
             for item in items.get(name, ()):
-                if not source.disables(item):
+                # A copied plugin shares no file, so it needs no protection
+                if item.kind is Kind.PLUGIN or not source.disables(item):
                     continue
                 if item.error is not None:
                     return ALL_PATHS
@@ -713,8 +754,10 @@ class Planner:
     ) -> DesiredState:
         """Render every routed item through the destination's profile."""
         profile = self._profiles.get(destination.profile)
-        selected = self._select(routes, items)
+        copied = self._copied(config, routes, items)
+        selected = self._select(routes, items, copied)
         desired = DesiredState()
+        desired.errors.extend(self._unexpanded(routes, items, copied))
         for label, (item, allow_lossy) in sorted(selected.items()):
             if config.sources[item.source].disables(item):
                 reason = f"disabled by sources.{item.source}.disabled"
@@ -749,7 +792,7 @@ class Planner:
                 continue
             desired.notes.extend(f"{label}: {note}" for note in (*losses, *item.notes))
             desired.delivered.append(label)
-            self._add_files(desired, label, rendering.files)
+            self._add_files(desired, label, rendering)
             for block in rendering.blocks:
                 desired.blocks.setdefault(block.path, []).append((label, block.text))
             entries = (
@@ -778,27 +821,78 @@ class Planner:
         return False
 
     @staticmethod
+    def _copied(
+        config: Config,
+        routes: Sequence[RouteConfig],
+        items: Mapping[str, tuple[Customization, ...]],
+    ) -> frozenset[tuple[str, str]]:
+        """Return the ``(source, plugin)`` pairs a route copies to this destination."""
+        return frozenset(
+            (source, item.name)
+            for route in routes
+            if route.copies
+            for source in route.sources
+            for item in items.get(source, ())
+            if item.kind is Kind.PLUGIN
+            and config.sources[source].includes(item)
+            and route.selects(item)
+        )
+
+    @staticmethod
+    def _unexpanded(
+        routes: Sequence[RouteConfig],
+        items: Mapping[str, tuple[Customization, ...]],
+        copied: frozenset[tuple[str, str]],
+    ) -> list[str]:
+        """Return an error per plugin these routes would expand but cannot."""
+        return sorted(
+            {
+                f"{source}:{item.selector}: {item.unexpanded}; or copy the plugin"
+                f" here, or exclude 'plugins/{item.name}/*' from the route"
+                for route in routes
+                if not route.copies
+                for source in route.sources
+                for item in items.get(source, ())
+                if item.unexpanded is not None
+                and (source, item.name) not in copied
+                and not route.drops_plugin(item.name)
+            }
+        )
+
+    @staticmethod
     def _select(
-        routes: Sequence[RouteConfig], items: Mapping[str, tuple[Customization, ...]]
+        routes: Sequence[RouteConfig],
+        items: Mapping[str, tuple[Customization, ...]],
+        copied: frozenset[tuple[str, str]],
     ) -> dict[str, tuple[Customization, bool]]:
-        """Return routed items keyed by ``source:kind/name`` with loss permission."""
+        """Return routed items keyed by ``source:kind/name`` with loss permission.
+
+        A plugin reaches a destination either copied or expanded, never both:
+        a route that copies it wins over one that would expand it.
+        """
         allow: dict[str, bool] = defaultdict(bool)
         found: dict[str, Customization] = {}
         for route in routes:
             for source in route.sources:
                 for item in items.get(source, ()):
-                    if route.selects(item):
+                    if item.kind is Kind.PLUGIN:
+                        wanted = route.copies and (source, item.name) in copied
+                    else:
+                        wanted = item.plugin is None or not (
+                            route.copies or (source, item.plugin) in copied
+                        )
+                    if wanted and route.selects(item):
                         key = f"{item.source}:{item.selector}"
                         found[key] = item
                         allow[key] = allow[key] or route.allow_lossy
         return {key: (item, allow[key]) for key, item in found.items()}
 
     @staticmethod
-    def _add_files(
-        desired: DesiredState, label: str, files: Iterable[FileOutput]
-    ) -> None:
+    def _add_files(desired: DesiredState, label: str, rendering: Rendering) -> None:
         """Add rendered files, deduplicating identical outputs and flagging clashes."""
-        for output in files:
+        if rendering.folder is not None:
+            desired.folders[label] = rendering.folder
+        for output in rendering.files:
             previous = desired.files.get(output.path)
             if previous is not None and previous != output:
                 other = desired.origins[output.path]

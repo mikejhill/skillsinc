@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from skillsinc.config import Config, ConfigurationError
+from skillsinc.config import PLUGIN_MODES, Config, ConfigurationError
 from skillsinc.configedit import (
     ROUTES,
     ConfigDocument,
@@ -135,6 +135,7 @@ ROUTE_FIELDS: Final = (
     Field("include", "Include", "list", hint="kind/name globs, one per line"),
     Field("exclude", "Exclude", "list", hint="kind/name globs, one per line"),
     Field("allow_lossy", "Allow lossy conversions", "bool"),
+    Field("plugins", "Plugins", "choice", ("", *PLUGIN_MODES)),
     Field("profiles", "Profiles", "names", ("profiles",)),
 )
 ROUTE_COLUMNS: Final = ("sources", "destinations", "include", "profiles")

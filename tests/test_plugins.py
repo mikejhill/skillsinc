@@ -1,0 +1,571 @@
+"""Copied plugins and the open Agent Plugins format (decision 0039)."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from tests.conftest import Builder, Sandbox
+
+from skillsinc.config import ConfigLoader, RouteConfig, SourceConfig
+from skillsinc.exceptions import ConfigurationError, SourceError
+from skillsinc.models import Customization, Kind, Support
+from skillsinc.profiles.registry import ProfileRegistry
+from skillsinc.sources import SourceReader
+
+CLAUDE = ".claude-plugin/plugin.json"
+SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+OPEN = json.dumps({"$schema": SCHEMA, "name": "kit"})
+SKILL = "---\ndescription: Deploy\n---\nGo.\n"
+MOD = {
+    CLAUDE: '{"name": "kit", "userConfig": {}}',
+    "hooks/hooks.json": "{}",
+    "hooks/register.tsx": 'run("${CLAUDE_PLUGIN_ROOT}")\n',
+    "INTENT.md": "Private.\n",
+    ".cache/x": "x",
+}
+KIT = {CLAUDE: '{"name": "kit"}', "skills/deploy/SKILL.md": SKILL}
+
+
+def write(root: Path, files: dict[str, str], *, name: str = "kit") -> Path:
+    """Write a plugin directory under ``root/plugins``."""
+    directory = root / "plugins" / name
+    for relative, content in files.items():
+        path = directory / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8", newline="\n")
+    return directory
+
+
+def configure(
+    sandbox: Sandbox,
+    destinations: dict[str, dict[str, str]],
+    routes: list[dict[str, object]],
+    source: dict[str, object] | None = None,
+) -> None:
+    """Write a configuration whose routes default to the library and every target."""
+    config = {
+        "version": 1,
+        "sources": {"library": {"path": sandbox.library.as_posix(), **(source or {})}},
+        "destinations": destinations,
+        "routes": [
+            {"sources": ["library"], "destinations": list(destinations), **route}
+            for route in routes
+        ],
+    }
+    sandbox.config_path.parent.mkdir(parents=True, exist_ok=True)
+    sandbox.config_path.write_text(json.dumps(config), encoding="utf-8")
+
+
+def claude(sandbox: Sandbox) -> dict[str, dict[str, str]]:
+    """Return one Claude Code destination at the sandbox root."""
+    return {"target": {"profile": "claude", "path": sandbox.root.as_posix()}}
+
+
+def tree(root: Path) -> set[str]:
+    """Return every file under ``root`` as relative paths."""
+    return {
+        path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()
+    }
+
+
+COPY: dict[str, object] = {"plugins": "copy", "include": ["plugins/kit"]}
+
+
+class TestReadingFolders:
+    """A source whose plugins are copied also offers each folder as one item."""
+
+    @staticmethod
+    def folder(source: SourceConfig) -> Customization:
+        """Return the only copied plugin of ``source``."""
+        items = SourceReader().read(replace(source, copies=True))
+        found = [item for item in items if item.kind is Kind.PLUGIN]
+        assert len(found) == 1, f"Expected one plugin folder, got {items!r}"
+        return found[0]
+
+    def test_only_a_copying_source_offers_the_folder(self, tmp_path: Path) -> None:
+        """Without a copying route, reading a plugin is exactly as before."""
+        write(tmp_path, KIT)
+
+        items = SourceReader().read(Builder.source(tmp_path))
+
+        assert [item.selector for item in items] == ["skills/deploy"], (
+            f"Expected expanded items only, got {items!r}"
+        )
+
+    def test_keeps_essential_hidden_files(self, tmp_path: Path) -> None:
+        """Manifests and server files survive the default exclude; the rest obeys it."""
+        write(tmp_path, {**MOD, ".mcp.json": "{}", ".lsp.json": "{}"})
+
+        item = self.folder(Builder.source(tmp_path))
+
+        assert [asset.path for asset in item.assets] == [
+            "kit/.claude-plugin/plugin.json",
+            "kit/.lsp.json",
+            "kit/.mcp.json",
+            "kit/hooks/hooks.json",
+            "kit/hooks/register.tsx",
+        ], f"Expected the plugin without excluded files, got {item!r}"
+        assert (item.refusal, item.losses) == (None, ()), (
+            f"Expected no refusal or loss for a copied plugin, got {item!r}"
+        )
+
+    @pytest.mark.parametrize(
+        "manifest",
+        [
+            "plugin.json",
+            ".codex-plugin/plugin.json",
+            ".cursor-plugin/plugin.json",
+            ".plugin/plugin.json",
+            ".github/plugin/plugin.json",
+        ],
+    )
+    def test_accepts_any_known_manifest(self, tmp_path: Path, manifest: str) -> None:
+        """Copying does not depend on one vendor's manifest location."""
+        write(tmp_path, {manifest: '{"name": "kit"}'})
+
+        item = self.folder(Builder.source(tmp_path))
+
+        assert (item.refusal, [asset.path for asset in item.assets]) == (
+            None,
+            [f"kit/{manifest}"],
+        ), f"Expected the plugin accepted, got {item!r}"
+
+    def test_refuses_a_folder_without_a_manifest(self, tmp_path: Path) -> None:
+        """No harness would load it, so copying it would only look successful."""
+        write(tmp_path, {"skills/deploy/SKILL.md": SKILL})
+
+        item = self.folder(Builder.source(tmp_path))
+
+        assert "has no plugin manifest" in (item.refusal or ""), (
+            f"Expected a missing-manifest refusal, got {item!r}"
+        )
+
+    @pytest.mark.parametrize("path", [".mcp.json", "mcp.json", CLAUDE])
+    def test_refuses_unresolved_secrets(self, tmp_path: Path, path: str) -> None:
+        """A byte-for-byte copy would hand the harness a literal placeholder."""
+        text = '{"mcpServers": {"a": {"command": "a", "env": {"K": "${secret:K}"}}}}'
+        write(tmp_path, {"plugin.json": "{}", path: text})
+        source = replace(Builder.source(tmp_path), exclude=())
+
+        assert f"in {path}" in (self.folder(source).refusal or ""), (
+            f"Expected the secret in {path} refused"
+        )
+
+    def test_apm_package_respects_the_mcp_switch(self, tmp_path: Path) -> None:
+        """Copying may not deliver servers the source's ``mcp`` keeps out."""
+        for name, text in {
+            "plugin.json": '{"name": "kit"}',
+            ".mcp.json": '{"api": {"command": "api"}}',
+        }.items():
+            (tmp_path / name).write_text(text)
+        source = replace(Builder.source(tmp_path), format="apm")
+
+        allowed = self.folder(source)
+        refused = self.folder(replace(source, mcp=False))
+
+        assert allowed.refusal is None, f"Expected a copy, got {allowed!r}"
+        assert "mcp" in (refused.refusal or ""), f"Expected refusal, got {refused!r}"
+
+    def test_relocated_components_stop_only_expansion(self, tmp_path: Path) -> None:
+        """A manifest SkillSinc cannot expand is still fine to copy."""
+        write(tmp_path, {CLAUDE: '{"name": "kit", "skills": "./s"}'})
+        source = Builder.source(tmp_path)
+
+        item = self.folder(source)
+
+        assert "move skills into" in (item.unexpanded or ""), (
+            f"Expected the expansion failure recorded, got {item!r}"
+        )
+        with pytest.raises(SourceError, match="move skills into"):
+            SourceReader().read(source)
+
+
+class TestPortableFormat:
+    """Agent Plugins 1.x packages expand like Claude Code's layout."""
+
+    @staticmethod
+    def read(root: Path) -> dict[str, Customization]:
+        """Return the expanded items of ``root`` by selector."""
+        items = SourceReader().read(Builder.source(root))
+        return {item.selector: item for item in items}
+
+    def test_expands_skills_and_servers(self, tmp_path: Path) -> None:
+        """Skills and ``mcp.json`` servers become lossless library items."""
+        servers = {
+            "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+            "mcpServers": {
+                "local": {"type": "stdio", "command": "npx", "args": ["-y", "x"]},
+                "remote": {"type": "streamable-http", "url": "https://x"},
+            },
+        }
+        write(
+            tmp_path,
+            {
+                "plugin.json": OPEN,
+                "mcp.json": json.dumps(servers),
+                "skills/deploy/SKILL.md": SKILL,
+                "skills/shared/notes.md": "Not a skill.\n",
+            },
+        )
+
+        items = self.read(tmp_path)
+
+        assert {key: item.losses for key, item in items.items()} == {
+            "mcp/local": (),
+            "mcp/remote": (),
+            "skills/deploy": (),
+        }, f"Expected three lossless items, got {items!r}"
+        assert items["mcp/remote"].document.frontmatter == {
+            "type": "http",
+            "url": "https://x",
+        }, f"Expected the library's transport name, got {items['mcp/remote']!r}"
+
+    def test_reports_client_specific_parts(self, tmp_path: Path) -> None:
+        """Extensions are not portable, and unknown keys never relocate skills."""
+        manifest = {
+            "$schema": SCHEMA,
+            "name": "kit",
+            "skills": "./elsewhere",
+            "extensions": {"com.example": {}},
+        }
+        write(
+            tmp_path,
+            {
+                "plugin.json": json.dumps(manifest),
+                "com.example/hooks.json": "{}",
+                "skills/deploy/SKILL.md": SKILL,
+            },
+        )
+
+        items = self.read(tmp_path)
+
+        assert items["skills/deploy"].losses == (
+            "plugin 'kit' also has manifest key skills, manifest key extensions,"
+            " com.example/, which is not synced",
+        ), f"Expected each unsynced part named, got {items!r}"
+
+    @pytest.mark.parametrize(
+        ("server", "reason"),
+        [
+            ({"command": "./bin/api"}, "runs ./bin/api from inside its plugin"),
+            ({"command": "node", "args": ["srv.js"]}, "runs srv.js from inside"),
+            (
+                {"command": "api", "env": {"D": "${PLUGIN_DATA}/x"}},
+                "refers to ${PLUGIN_DATA}",
+            ),
+        ],
+    )
+    def test_refuses_servers_that_need_the_folder(
+        self, tmp_path: Path, server: dict[str, object], reason: str
+    ) -> None:
+        """An expanded server has no plugin folder to run from."""
+        text = json.dumps({"mcpServers": {"api": server}})
+        write(tmp_path, {"plugin.json": OPEN, "mcp.json": text, "srv.js": ""})
+
+        items = self.read(tmp_path)
+
+        assert reason in (items["mcp/api"].refusal or ""), (
+            f"Expected {reason!r}, got {items!r}"
+        )
+
+    def test_server_file_needs_its_container(self, tmp_path: Path) -> None:
+        """Unlike ``.mcp.json``, the open format has no bare server map."""
+        write(tmp_path, {"plugin.json": OPEN, "mcp.json": '{"a": {"command": "a"}}'})
+
+        with pytest.raises(SourceError, match="'mcpServers' must be a JSON object"):
+            self.read(tmp_path)
+
+    def test_manifest_name_must_match(self, tmp_path: Path) -> None:
+        """The open manifest is checked like Claude Code's."""
+        write(tmp_path, {"plugin.json": OPEN}, name="other")
+
+        with pytest.raises(SourceError, match="differs from directory name 'other'"):
+            self.read(tmp_path)
+
+    @pytest.mark.parametrize(
+        ("vendor", "losses"),
+        [
+            ('{"mcpServers": {"api": {"command": "vendor"}}}', ()),
+            (
+                '{"extra": {"command": "vendor"}}',
+                ("plugin 'kit' also has .mcp.json, which is not synced",),
+            ),
+            ("{", ()),
+        ],
+    )
+    def test_open_servers_win_over_a_vendor_copy(
+        self, tmp_path: Path, vendor: str, losses: tuple[str, ...]
+    ) -> None:
+        """A dual-format plugin is lossy only if ``.mcp.json`` adds servers."""
+        write(
+            tmp_path,
+            {
+                "plugin.json": OPEN,
+                CLAUDE: '{"name": "kit"}',
+                "mcp.json": '{"mcpServers": {"api": {"command": "open"}}}',
+                ".mcp.json": vendor,
+            },
+        )
+
+        items = self.read(tmp_path)
+
+        assert [
+            (key, item.document.frontmatter, item.losses) for key, item in items.items()
+        ] == [("mcp/api", {"command": "open"}, losses)], (
+            f"Expected the open server only, got {items!r}"
+        )
+
+    @pytest.mark.parametrize("text", ["{", '{"name": "kit", "skills": "./s"}'])
+    def test_other_root_manifests_stay_a_loss(self, tmp_path: Path, text: str) -> None:
+        """Copilot's own ``plugin.json`` has no open schema and is not interpreted."""
+        write(tmp_path, {"plugin.json": text, "skills/deploy/SKILL.md": SKILL})
+
+        items = self.read(tmp_path)
+
+        assert items["skills/deploy"].losses == (
+            "plugin 'kit' also has plugin.json, which is not synced",
+        ), f"Expected plugin.json reported, got {items!r}"
+
+
+class TestProfiles:
+    """Each profile says whether its harness loads a plugin folder in place."""
+
+    @staticmethod
+    def item(tmp_path: Path, manifest: str = CLAUDE) -> Customization:
+        """Return a copied plugin with one manifest."""
+        write(tmp_path, {manifest: '{"name": "kit"}'})
+        return TestReadingFolders.folder(Builder.source(tmp_path))
+
+    @pytest.mark.parametrize(
+        ("profile", "path"),
+        [
+            ("claude", f"skills/kit/{CLAUDE}"),
+            ("generic", f"plugins/kit/{CLAUDE}"),
+            ("files", f"kit/{CLAUDE}"),
+        ],
+    )
+    def test_copies(self, tmp_path: Path, profile: str, path: str) -> None:
+        """Place the folder where the destination's reader expects it."""
+        found = ProfileRegistry().get(profile)
+
+        result = found.render(self.item(tmp_path))
+
+        assert [output.path for output in result.files] == [path], (
+            f"Expected {path}, got {result!r}"
+        )
+        assert found.support[Kind.PLUGIN] is Support.EXACT, "Expected exact support"
+
+    @pytest.mark.parametrize("profile", ["copilot", "vscode", "codex", "agents"])
+    @pytest.mark.parametrize("project", [None, Path("/repo")])
+    def test_refuses_with_the_alternative(
+        self, tmp_path: Path, profile: str, project: Path | None
+    ) -> None:
+        """A harness that cannot load the folder names what to do instead."""
+        found = ProfileRegistry().get(profile).scoped(project)
+
+        result = found.render(self.item(tmp_path))
+
+        assert '"plugins": "expand"' in (result.unsupported or ""), (
+            f"Expected a hint, got {result!r}"
+        )
+        assert found.support[Kind.PLUGIN] is Support.UNSUPPORTED, (
+            f"Expected {profile} to list plugins as unsupported"
+        )
+
+    def test_claude_needs_its_own_manifest(self, tmp_path: Path) -> None:
+        """Claude Code ignores an open-format folder under ``skills/``."""
+        result = (
+            ProfileRegistry().get("claude").render(self.item(tmp_path, "plugin.json"))
+        )
+
+        assert f"has no {CLAUDE}" in (result.unsupported or ""), (
+            f"Expected a refusal, got {result!r}"
+        )
+
+
+class TestRoutes:
+    """A route's ``plugins`` chooses between expanding and copying."""
+
+    def test_rejects_unknown_modes(self, sandbox: Sandbox) -> None:
+        """Name the bad value and the two that work."""
+        configure(sandbox, claude(sandbox), [{"plugins": "whole"}])
+
+        with pytest.raises(
+            ConfigurationError, match=r"routes\[0\]\.plugins: unknown value 'whole'"
+        ):
+            ConfigLoader(ProfileRegistry(), sandbox.environment).load(
+                sandbox.config_path
+            )
+
+    def test_refuses_to_rename_a_plugin(self, sandbox: Sandbox) -> None:
+        """Its manifest and folder must agree, so only the library can rename it."""
+        source: dict[str, object] = {"rename": {"plugins/kit": "other"}}
+        configure(sandbox, claude(sandbox), [{}], source)
+
+        with pytest.raises(ConfigurationError, match="plugin itself cannot be renamed"):
+            sandbox.load()
+
+    @pytest.mark.parametrize(
+        ("exclude", "expected"),
+        [
+            (("plugins/kit/*",), True),
+            (("plugins/*/*/*",), True),
+            (("plugins/kit",), False),
+            (("plugins/kit/skills/*",), False),
+            (("*/kit",), False),
+        ],
+    )
+    def test_drops_plugin_only_when_every_item_is_excluded(
+        self, exclude: tuple[str, ...], *, expected: bool
+    ) -> None:
+        """Unknown items count as dropped only if any name would match."""
+        route = RouteConfig(("library",), ("target",), exclude=exclude)
+
+        result = route.drops_plugin("kit")
+
+        assert result is expected, f"Expected {expected} for {exclude}, got {result}"
+
+
+class TestCopyJourneys:
+    """Copied plugins sync, update, and disappear like any owned output."""
+
+    def test_lifecycle_beside_skills(self, sandbox: Sandbox) -> None:
+        """One Claude destination holds skills and a plugin; removal keeps the rest."""
+        root = write(sandbox.library, MOD)
+        configure(sandbox, claude(sandbox), [{"allow_lossy": True}, COPY])
+        plugin = sandbox.root / "skills/kit"
+
+        status, output = sandbox.run("sync")
+        copied = tree(plugin)
+        (plugin / "state.json").write_text("runtime")
+        (root / "hooks/register.tsx").write_text("changed\n")
+        sandbox.run("sync")
+        updated = (plugin / "hooks/register.tsx").read_text()
+        _, idle = sandbox.run("sync")
+        configure(sandbox, claude(sandbox), [{"allow_lossy": True}])
+        sandbox.run("sync")
+
+        assert status == 0, f"Expected success, got {output}"
+        assert "nothing SkillSinc can sync" not in output, (
+            f"Expected no warning about a copied plugin, got {output}"
+        )
+        assert copied == {CLAUDE, "hooks/hooks.json", "hooks/register.tsx"}, (
+            f"Expected the whole plugin, got {copied}"
+        )
+        assert updated == "changed\n", f"Expected an update, got {updated!r}"
+        assert "up to date" in idle, f"Expected convergence, got {idle}"
+        assert tree(plugin) == {"state.json"}, (
+            f"Expected only the runtime file left, got {tree(plugin)}"
+        )
+
+    def test_copy_wins_over_expansion_per_destination(self, sandbox: Sandbox) -> None:
+        """A catch-all route keeps expanding the plugin everywhere else."""
+        write(sandbox.library, KIT)
+        agents = sandbox.environment.home / "agents"
+        configure(
+            sandbox,
+            {
+                **claude(sandbox),
+                "agents": {"profile": "agents", "path": agents.as_posix()},
+            },
+            [{"include": ["plugins/*"]}, {**COPY, "destinations": ["target"]}],
+        )
+
+        status, output = sandbox.run("sync")
+
+        assert status == 0, f"Expected success, got {output}"
+        assert tree(sandbox.root) == {
+            f"skills/kit/{CLAUDE}",
+            "skills/kit/skills/deploy/SKILL.md",
+        }, f"Expected only the copied folder, got {tree(sandbox.root)}"
+        assert tree(agents) == {"skills/deploy/SKILL.md"}, (
+            f"Expected the expanded skill, got {tree(agents)}"
+        )
+
+    def test_copy_route_carries_other_items_but_never_expands(
+        self, sandbox: Sandbox
+    ) -> None:
+        """Library items follow a copying route's filters unchanged."""
+        write(sandbox.library, KIT)
+        lone = sandbox.library / "skills/lone/SKILL.md"
+        lone.parent.mkdir(parents=True)
+        lone.write_text(SKILL)
+        configure(
+            sandbox,
+            claude(sandbox),
+            [{"plugins": "copy", "include": ["skills/lone", "skills/deploy"]}],
+        )
+
+        sandbox.run("sync")
+
+        assert tree(sandbox.root) == {"skills/lone/SKILL.md"}, (
+            f"Expected no part of the plugin, got {tree(sandbox.root)}"
+        )
+
+    def test_name_shared_with_a_skill_blocks(self, sandbox: Sandbox) -> None:
+        """A plugin and a skill never merge into one folder, whatever the case."""
+        write(sandbox.library, KIT)
+        skill = sandbox.library / "skills/KIT/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(SKILL)
+        configure(sandbox, claude(sandbox), [{"plugins": "copy"}])
+
+        status, output = sandbox.run("sync")
+
+        assert status == 1, f"Expected a blocked destination, got {output}"
+        assert "both write into this folder" in output, f"Expected why, got {output}"
+        assert not sandbox.root.exists(), "Expected nothing written"
+
+    def test_unexpandable_plugin_blocks_only_expanding_routes(
+        self, sandbox: Sandbox
+    ) -> None:
+        """Expanding still fails closed; copying or excluding the plugin works."""
+        write(sandbox.library, {CLAUDE: '{"name": "kit", "skills": "./s"}'})
+        agents = sandbox.environment.home / "agents"
+        destinations = {
+            **claude(sandbox),
+            "agents": {"profile": "agents", "path": agents.as_posix()},
+        }
+        copy = {**COPY, "destinations": ["target"]}
+        configure(
+            sandbox,
+            destinations,
+            [{"include": ["skills/*"]}, copy],
+            {"include": ["*/*"]},
+        )
+
+        blocked, output = sandbox.run("sync")
+        copied = tree(sandbox.root)
+        configure(sandbox, destinations, [{"exclude": ["plugins/kit/*"]}, copy])
+        status, final = sandbox.run("sync")
+
+        assert blocked == 1, f"Expected the agents destination blocked, got {output}"
+        assert "move skills into their default folders; or copy" in output, (
+            f"Expected the reason and the way out, got {output}"
+        )
+        assert f"skills/kit/{CLAUDE}" in copied, f"Expected the copy, got {copied}"
+        assert status == 0, f"Expected the exclusion to unblock, got {final}"
+
+    def test_source_include_and_disabled_cover_the_folder(
+        self, sandbox: Sandbox
+    ) -> None:
+        """``plugins/<plugin>`` selects the folder in every selector list."""
+        write(sandbox.library, KIT)
+        write(sandbox.library, {CLAUDE: '{"name": "b"}'}, name="b")
+        write(sandbox.library, {CLAUDE: '{"name": "c", "skills": "./s"}'}, name="c")
+        configure(
+            sandbox,
+            claude(sandbox),
+            [{"plugins": "copy"}],
+            {"include": ["plugins/kit", "plugins/b"], "disabled": ["plugins/b"]},
+        )
+
+        status, output = sandbox.run("sync")
+
+        assert status == 0, f"Expected success, got {output}"
+        assert {path.split("/")[1] for path in tree(sandbox.root)} == {"kit"}, (
+            f"Expected only kit delivered, got {tree(sandbox.root)}"
+        )

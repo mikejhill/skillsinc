@@ -23,7 +23,13 @@ from skillsinc.schedule import parse_interval
 CONFIG_VERSION: Final = 1
 DEFAULT_EXCLUDE: Final = (".*", "INTENT.md", "*.intent.md", "__pycache__", "*.pyc")
 ALL_ITEMS: Final = ("*/*",)
+# A name no item can have, standing for an unknown one in pattern checks
+ANY_NAME: Final = "\0"
 PLUGINS: Final = "plugins"
+# How a route delivers plugins (decision 0039)
+EXPAND: Final = "expand"
+COPY: Final = "copy"
+PLUGIN_MODES: Final = (EXPAND, COPY)
 # The one profile whose destination may sit inside another destination
 NESTABLE: Final = "files"
 # Windows device names, unusable as file names with or without an extension
@@ -113,6 +119,8 @@ class SourceConfig:
     """How the directory is laid out: a SkillSinc library or an APM package."""
     mcp: bool = True
     """Whether an APM package's MCP servers become items (decision 0030)."""
+    copies: bool = False
+    """Whether a route copies this source's plugins, so they are read whole too."""
 
     def includes(self, item: Customization) -> bool:
         """Return True if ``item`` matches one of the source's ``include`` selectors."""
@@ -152,6 +160,27 @@ class RouteConfig:
     allow_lossy: bool = False
     profiles: tuple[str, ...] = ()
     """Sync profiles this route belongs to; empty applies on every run."""
+    plugins: str = EXPAND
+    """``expand`` splits plugins into items; ``copy`` delivers their folders."""
+
+    @property
+    def copies(self) -> bool:
+        """Return True if this route delivers plugins as whole folders."""
+        return self.plugins == COPY
+
+    def drops_plugin(self, plugin: str) -> bool:
+        """Return True if ``exclude`` drops every item ``plugin`` could expand into.
+
+        Used for a plugin whose items are unknown, so a pattern counts only if
+        it matches any name of every kind, as ``plugins/<plugin>/*`` does.
+        """
+        return all(
+            any(
+                fnmatchcase(f"{PLUGINS}/{plugin}/{kind}/{ANY_NAME}", pattern)
+                for pattern in self.exclude
+            )
+            for kind in Kind
+        )
 
     def selects(self, item: Customization) -> bool:
         """Return True if ``item`` comes from a routed source and passes the filters."""
@@ -206,6 +235,11 @@ class Table:
         self._data = data
         self._where = where
         self._read: set[str] = set()
+
+    @property
+    def where(self) -> str:
+        """Return this object's place in the configuration, for messages."""
+        return self._where
 
     def string(self, key: str, default: str | None = None) -> str | None:
         """Return a string value, or ``default`` when absent."""
@@ -601,14 +635,15 @@ class ConfigLoader:
                 case _:
                     kind, names = "", []
             valid = (
-                kind in SELECTOR_KINDS - {"*"}
+                kind in SELECTOR_KINDS - {"*", PLUGINS}
                 and bool(names)
                 and all(valid_name(part) for part in names)
             )
             if not valid:
                 msg = (
                     f"{where}: invalid key {selector!r}; use an exact 'kind/name'"
-                    " or 'plugins/plugin/kind/name' selector, without wildcards"
+                    " or 'plugins/plugin/kind/name' selector, without wildcards;"
+                    " a plugin itself cannot be renamed"
                 )
                 raise ConfigurationError(msg)
             if (
@@ -631,6 +666,8 @@ class ConfigLoader:
         if table is None:
             return layout, PLUGINS
         for kind in Kind:
+            if kind is Kind.PLUGIN:
+                continue
             directory = table.string(kind.value)
             if directory is not None:
                 layout[kind] = directory
@@ -719,6 +756,13 @@ class ConfigLoader:
     @staticmethod
     def _route(table: Table) -> RouteConfig:
         """Build one route."""
+        plugins = table.string("plugins", EXPAND) or EXPAND
+        if plugins not in PLUGIN_MODES:
+            msg = (
+                f"{table.where}.plugins: unknown value {plugins!r}; use"
+                f" {' or '.join(repr(mode) for mode in PLUGIN_MODES)}"
+            )
+            raise ConfigurationError(msg)
         route = RouteConfig(
             sources=table.strings("sources"),
             destinations=table.strings("destinations"),
@@ -726,6 +770,7 @@ class ConfigLoader:
             exclude=table.strings("exclude"),
             allow_lossy=table.boolean("allow_lossy", default=False),
             profiles=table.strings("profiles"),
+            plugins=plugins,
         )
         table.finish()
         return route

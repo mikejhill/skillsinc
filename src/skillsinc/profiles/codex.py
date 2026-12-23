@@ -68,6 +68,7 @@ class CodexProfile(Profile):
         Kind.HOOK: Support.CONVERTED,
         Kind.RESOURCE: Support.UNSUPPORTED,
         Kind.FILES: Support.UNSUPPORTED,
+        Kind.PLUGIN: Support.UNSUPPORTED,
     }
 
     @override
@@ -96,6 +97,12 @@ class CodexProfile(Profile):
         if item.kind is Kind.RESOURCE:
             return self.refuse_kind(
                 item, "route resources to a claude or copilot destination"
+            )
+        if item.kind is Kind.PLUGIN:
+            return self.refuse_kind(
+                item,
+                "Codex runs plugins only from its own cache, installed from a"
+                ' marketplace; use "plugins": "expand"',
             )
         return self.refuse_kind(item)
 

@@ -2,7 +2,7 @@
 
 This record decides how SkillSinc syncs agent plugins: by expanding each library plugin into the kinds it already syncs, or by publishing a local plugin marketplace. It is for anyone extending plugin support or adding a harness.
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [decision 0039](0039-copied-plugins-and-agent-plugins.md)
 - **Date:** 2026-10-20
 
 ## Context

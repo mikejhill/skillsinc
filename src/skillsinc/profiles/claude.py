@@ -20,10 +20,11 @@ from skillsinc.models import (
     Support,
 )
 from skillsinc.paths import Environment
-from skillsinc.profiles.base import Profile
+from skillsinc.profiles.base import PLUGIN_HINT, Profile
 from skillsinc.profiles.hooks import ConvertedHooks
 
 CLAUDE_JSON: Final = ".claude.json"
+MANIFEST: Final = ".claude-plugin/plugin.json"
 PROJECT_MCP: Final = "../.mcp.json"
 INSTRUCTION_POLICY: Final = LossPolicy(
     carried=frozenset({"applyTo", "paths"}), ignored=frozenset({"name", "description"})
@@ -72,6 +73,7 @@ class ClaudeProfile(Profile):
         Kind.HOOK: Support.CONVERTED,
         Kind.RESOURCE: Support.EXACT,
         Kind.FILES: Support.UNSUPPORTED,
+        Kind.PLUGIN: Support.EXACT,
     }
     outside: ClassVar[frozenset[str]] = frozenset({"../.claude.json", PROJECT_MCP})
     project_folder: ClassVar[str] = ".claude"
@@ -94,6 +96,7 @@ class ClaudeProfile(Profile):
             Kind.RESOURCE: self._resource,
             Kind.HOOK: self._hooks,
             Kind.FILES: self.refuse_kind,
+            Kind.PLUGIN: self._plugin,
         }
         return converters[item.kind](item)
 
@@ -115,6 +118,19 @@ class ClaudeProfile(Profile):
         return f"../{CLAUDE_JSON}"
 
     # Conversions
+
+    def _plugin(self, item: Customization) -> Rendering:
+        """Copy a plugin into ``skills/``, where Claude Code loads it in place.
+
+        Only a folder with Claude Code's own manifest is loaded there (checked
+        with 2.1.357); ``--plugin-dir`` also accepts the open format.
+        """
+        if not any(asset.path == f"{item.name}/{MANIFEST}" for asset in item.assets):
+            return Rendering.refuse(
+                f"has no {MANIFEST}, which Claude Code needs to load a plugin from"
+                f" skills/; add one, or {PLUGIN_HINT}"
+            )
+        return self.copy_plugin(item, "skills")
 
     def _rule(self, item: Customization) -> Rendering:
         """Convert an instructions file into ``rules/<name>.md`` with ``paths``.

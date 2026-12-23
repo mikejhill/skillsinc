@@ -109,7 +109,7 @@ Optional. A directory, relative to the file, that makes this a [project configur
 | `format`   | no       | `"library"`                                                                                    | `"apm"` reads the directory as one [APM package](#apm-packages)       |
 | `mcp`      | no       | `true` for `path`, `false` for `github`/`git`                                                  | Format `apm` only: sync the package's MCP servers                     |
 
-A missing kind directory means the library has none of that kind. Each `plugins/<plugin>/` directory is expanded into the kinds above ([decision 0005](../decisions/0005-plugins-expand-into-kinds.md)); a plugin manifest that names a different plugin or relocates `skills`, `agents`, `commands`, or `mcpServers` fails the source, as does a missing library directory.
+A missing kind directory means the library has none of that kind. Each `plugins/<plugin>/` directory is expanded into the kinds above ([decision 0005](../decisions/0005-plugins-expand-into-kinds.md)); a plugin manifest that names a different plugin or relocates `skills`, `agents`, `commands`, or `mcpServers` fails the source, as does a missing library directory. A route can also [copy a plugin whole](#copy-whole-plugins). Plugins in Claude Code's layout and in the open [Agent Plugins](https://agent-plugins.org) 1.x format are both read; see [harness profiles](harness-profiles.md#plugins).
 
 An invalid item fails only itself ([decision 0022](../decisions/0022-item-errors-and-renames.md)): a skill without `SKILL.md` or `description`, invalid frontmatter, an unsafe name, two files with the same name, an item name used by both the library and a plugin, an MCP server file that is not a JSON object with exactly one of `command` or `url`, or a hook file without `"version": 1` and a `hooks` object of event arrays, or two `files` entries whose names differ only in letter case. Every destination a route sends that item to is blocked and lists every such item; other destinations sync normally. Leave it out with `include`, a route `exclude`, or `disabled`, or fix it in the library.
 
@@ -216,20 +216,54 @@ SkillSinc writes copies and records what it owns; it does not link harness folde
 
 ## `routes[]`
 
-| Key            | Required | Default   | Meaning                                                                      |
-| -------------- | -------- | --------- | ---------------------------------------------------------------------------- |
-| `sources`      | yes      | —         | Source names                                                                 |
-| `destinations` | yes      | —         | Destination names                                                            |
-| `include`      | no       | `["*/*"]` | `kind/name` glob patterns to select                                          |
-| `exclude`      | no       | `[]`      | `kind/name` glob patterns to drop after `include`                            |
-| `allow_lossy`  | no       | `false`   | Accept conversions that drop fields or change activation                     |
-| `profiles`     | no       | `[]`      | [Sync profiles](#profiles) this route belongs to; empty applies on every run |
+| Key            | Required | Default    | Meaning                                                                      |
+| -------------- | -------- | ---------- | ---------------------------------------------------------------------------- |
+| `sources`      | yes      | —          | Source names                                                                 |
+| `destinations` | yes      | —          | Destination names                                                            |
+| `include`      | no       | `["*/*"]`  | `kind/name` glob patterns to select                                          |
+| `exclude`      | no       | `[]`       | `kind/name` glob patterns to drop after `include`                            |
+| `allow_lossy`  | no       | `false`    | Accept conversions that drop fields or change activation                     |
+| `plugins`      | no       | `"expand"` | `"copy"` delivers plugins as [whole folders](#copy-whole-plugins)            |
+| `profiles`     | no       | `[]`       | [Sync profiles](#profiles) this route belongs to; empty applies on every run |
 
-Plugin items match both `kind/name` and `plugins/<plugin>/kind/name`, so `"include": ["plugins/kit/*"]` selects one whole plugin and `"exclude": ["plugins/kit/*"]` drops it. Because a plugin item is also a plain item, `"include": ["agents/*"]` selects plugin agents too; add `"exclude": ["plugins/*/*/*"]` to a route that should carry library items only. Anything a plugin holds that SkillSinc does not sync (hooks, LSP servers, scripts, runtime manifest keys) is a loss on each of its items, so syncing part of a plugin needs `"allow_lossy": true`.
+Plugin items match both `kind/name` and `plugins/<plugin>/kind/name`, so `"include": ["plugins/kit/*"]` selects one whole plugin and `"exclude": ["plugins/kit/*"]` drops it. Because a plugin item is also a plain item, `"include": ["agents/*"]` selects plugin agents too; add `"exclude": ["plugins/*/*/*"]` to a route that should carry library items only. Anything a plugin holds that SkillSinc does not sync (hooks, LSP servers, scripts, runtime manifest keys) is a loss on each of its items, so syncing part of a plugin needs `"allow_lossy": true`, unless the route copies it.
 
 Some harnesses also read another profile's folder: Copilot CLI and VS Code read `~/.agents/skills`, and VS Code also reads `~/.claude/skills` and `~/.copilot/{skills,instructions,agents}`. When both destinations are at their default paths, `copilot` skips skills an `agents` destination receives, and `vscode` skips instructions and agents a `copilot` destination receives, so each harness loads one copy. Any other item one harness would load from two destinations prints a `warning:` line in `plan` and `sync`; it does not block ([decision 0009](../decisions/0009-one-copy-per-harness.md)).
 
 An item reaching a destination through several routes is distributed once; it is lossy-allowed if any of those routes allows it. Two items that render to the same path, or the same JSON entry, with different content block the destination.
+
+### Copy whole plugins
+
+By default a plugin is expanded into skills, agents, prompts, and MCP servers, converted for each harness. A route with `"plugins": "copy"` delivers each selected plugin's folder unchanged instead, hooks and scripts included ([decision 0039](../decisions/0039-copied-plugins-and-agent-plugins.md), **requires 0.15.0 or later**). Use it for a plugin whose value is code, such as a Claude Code mod:
+
+```jsonc
+"routes": [
+  { "sources": ["library"], "destinations": ["claude", "agents"] },
+  { "sources": ["library"], "destinations": ["claude"],
+    "include": ["plugins/my-mod"], "plugins": "copy" },
+],
+```
+
+| Destination                            | Copied to           | Loaded by                                                                                   |
+| -------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------- |
+| `claude`                               | `skills/<plugin>/`  | Claude Code, in every session; needs `.claude-plugin/plugin.json`                           |
+| `files`                                | `<path>/<plugin>/`  | Any harness you point at the folder; see below                                              |
+| `generic`                              | `plugins/<plugin>/` | Nothing by itself                                                                           |
+| `copilot`, `vscode`, `codex`, `agents` | refused             | These harnesses load no plugin from a fixed folder; expand it, or use a `files` destination |
+
+- **Selectors.** `plugins/<plugin>` names the folder, and `plugins/<plugin>/*` matches it too. Other items a copying route selects are delivered as usual; it never expands a plugin.
+- **One form per destination.** If one route copies a plugin to a destination and another would expand it there, only the copy is delivered.
+- **Contents.** The source's `exclude` applies, except that plugin manifests, `.mcp.json`, and `.lsp.json` are always copied. Files a plugin writes into its own folder are not SkillSinc's and stay.
+- **Skipped plugins.** A folder without a plugin manifest is skipped, and so is one whose manifest or server file uses `${secret:NAME}`, because nothing would fill it in.
+- **Name clashes.** A plugin and a skill with the same name block a `claude` destination, because both need `skills/<name>/`.
+- **Relocated components.** A manifest that moves `skills`, `agents`, `commands`, or `mcpServers` cannot be expanded but can be copied. Every other route from that source stays blocked until it excludes `plugins/<plugin>/*`.
+- **Trust.** A copied plugin runs its code in the harness. Copy only from sources you trust, above all remote ones that update by themselves.
+
+SkillSinc never edits the settings that point a harness at a `files` destination. Set them once yourself:
+
+- **Claude Code:** add the folder to `CLAUDE_CODE_PLUGIN_DIRS` under `env` in `~/.claude/settings.json`, or start it with `--plugin-dir`. A plugin loaded this way hides one of the same name in `~/.claude/skills`, and so does one installed from a marketplace.
+- **VS Code:** add each plugin's folder to `chat.pluginLocations` (experimental).
+- **Copilot CLI:** pass `--plugin-dir` at each start.
 
 ### Select specific resources
 
@@ -381,7 +415,7 @@ Starting with **0.4.0**, set `sources.<name>.disabled` to suppress individual sk
 }
 ```
 
-This is a source entry within a complete configuration; keep its destinations and routes. Selectors are case-sensitive `kind/name` or `plugins/plugin/kind/name`. Kinds are `skills`, `instructions`, `agents`, `prompts`, `mcp`, `resources`, `hooks`, `files`, or `*`; names and plugin names accept glob patterns. Use logical item names, without `.md`, `.instructions.md`, or `.json` extensions. `skills/review` also matches a plugin's skill named `review`; use `plugins/kit/skills/review` to limit it to that plugin. Invalid selectors or non-string lists fail configuration validation.
+This is a source entry within a complete configuration; keep its destinations and routes. Selectors are case-sensitive `kind/name`, `plugins/plugin/kind/name`, or `plugins/plugin` for a copied plugin. Kinds are `skills`, `instructions`, `agents`, `prompts`, `mcp`, `resources`, `hooks`, `files`, or `*`; names and plugin names accept glob patterns. Use logical item names, without `.md`, `.instructions.md`, or `.json` extensions. `skills/review` also matches a plugin's skill named `review`; use `plugins/kit/skills/review` to limit it to that plugin. Invalid selectors or non-string lists fail configuration validation.
 
 Precedence is explicit: route `include` selects items; that route's `exclude` drops them; any remaining match from another route can still select them. A source's `disabled` list then overrides **all** routes, including explicit includes and `allow_lossy`. It affects only that named source. Remove a selector to enable the item again. Source files are never edited, moved, or deleted. Disabled items are still read and validated with their source; a broken source still blocks cleanup.
 

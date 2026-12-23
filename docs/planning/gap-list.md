@@ -13,7 +13,7 @@ This list records what SkillSinc still lacks to sync Agent Skills, plugins, inst
 | MCP servers  | yes (new)         | yes (converted)           | yes               | yes (new)              | —           |
 | Hooks        | yes (lossy, new)  | yes (lossy, `hooks.json`) | yes (new)         | via `copilot`/`claude` | —           |
 | Resources    | yes (new)         | —                         | yes (new)         | —                      | —           |
-| Plugins      | expanded          | via `agents`              | expanded          | expanded               | skills only |
+| Plugins      | expanded, copied  | via `agents`              | expanded          | expanded               | skills only |
 
 ## Parity with ai-feature-sync
 
@@ -40,7 +40,7 @@ ai-feature-sync has no MCP, plugin, or VS Code support, so those gaps come from 
 4. ~~**Claude Code MCP servers.**~~ Done: `mcpServers` in `~/.claude.json` through files declared beside the root ([decision 0007](../decisions/0007-files-beside-the-root.md)).
 5. ~~**VS Code MCP servers.**~~ Done: `servers` in `Code/User/mcp.json`; comments and trailing commas are kept by in-place JSONC edits ([decision 0007](../decisions/0007-files-beside-the-root.md), [decision 0008](../decisions/0008-jsonc-edits-in-place.md)).
 6. ~~**Codex MCP servers.**~~ Done: `[mcp_servers.<name>]` in `config.toml`, edited with `tomlkit` ([decision 0004](../decisions/0004-toml-entries-with-tomlkit.md)).
-7. ~~**Plugins.**~~ Done: library plugins expand into skills, agents, prompts, and MCP servers ([decision 0005](../decisions/0005-plugins-expand-into-kinds.md)). Hooks inside plugins still need an expansion design; an opt-in local marketplace profile stays possible behind a new decision.
+7. ~~**Plugins.**~~ Done: library plugins expand into skills, agents, prompts, and MCP servers ([decision 0005](../decisions/0005-plugins-expand-into-kinds.md)). A route can also copy a plugin whole, and the open Agent Plugins format is read ([decision 0039](../decisions/0039-copied-plugins-and-agent-plugins.md)). Hooks inside plugins still need an expansion design; an opt-in local marketplace profile, the only way into Codex, stays possible behind a new decision.
 8. **More harnesses.** Cursor, Gemini CLI, OpenCode (see the [roadmap](roadmap.md)). Each needs its MCP location too.
 9. ~~**Scheduling helper.**~~ Done: `skillsinc schedule install|remove|status` registers sync with Task Scheduler, launchd, a systemd user timer, or cron ([scheduling](../guides/scheduling.md)).
 10. **Native verification.** Partly done on 2026-10-21 on Windows: Claude Code, Copilot CLI, and Codex loaded a real library, including MCP servers ([harness profiles](../guides/harness-profiles.md)). Remaining: VS Code discovery, Claude path-scoped rules, the Codex `AGENTS.md` block, and macOS and Linux (roadmap item 2).
