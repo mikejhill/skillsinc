@@ -120,8 +120,8 @@ PLUGIN_MANIFESTS: Final = (
     ".github/plugin/plugin.json",
 )
 PLUGIN_SERVER_FILES: Final = (PLUGIN_SERVERS, PORTABLE_SERVERS)
-ABSENT_ERRORS: Final = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP})
-"""What a missing path, or a link that leads nowhere, reports."""
+ABSENT_ERRORS: Final = frozenset({errno.ENOENT, errno.ENOTDIR})
+"""What a missing path reports; a link that loops is an error, not an absence."""
 JSON_ESCAPE: Final = re.compile(r"\\u([0-9a-fA-F]{4})")
 # How a manifest may start a path inside its own plugin
 PLUGIN_ROOT_PREFIX: Final = re.compile(r"^\$\{\w*PLUGIN_ROOT\}/+")

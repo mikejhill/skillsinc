@@ -6,6 +6,7 @@ import logging
 import os
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -618,7 +619,12 @@ class Planner:
             except ConfigurationError:
                 # Reported by that destination's own plan
                 continue
-            root = Path(manifest.root).resolve()
+            if not manifest.folders:
+                continue
+            root = Path(manifest.root)
+            # A root that is now a looping link holds nothing to protect
+            with suppress(OSError, RuntimeError):
+                root = root.resolve()
             found.extend(
                 CopiedFolder(name, root / folder) for folder in manifest.folders
             )

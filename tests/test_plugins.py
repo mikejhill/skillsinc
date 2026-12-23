@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 from dataclasses import replace
@@ -12,6 +13,7 @@ from tests.conftest import Builder, Sandbox
 
 from skillsinc.config import ConfigLoader, RouteConfig, SourceConfig
 from skillsinc.exceptions import ConfigurationError, SourceError
+from skillsinc.manifest import Manifest, ManifestStore
 from skillsinc.models import Customization, Kind, Support
 from skillsinc.profiles.registry import ProfileRegistry
 from skillsinc.sources import SourceReader
@@ -442,6 +444,23 @@ class TestPortableFormat:
         with pytest.raises(SourceError, match=name):
             self.read(tmp_path)
 
+    def test_looping_link_is_not_an_absent_item(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Its output would otherwise be deleted."""
+        write(tmp_path, {"plugin.json": OPEN, "skills/deploy/SKILL.md": SKILL})
+        stat = Path.stat
+
+        def looping(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+            if path.name == "deploy":
+                raise OSError(errno.ELOOP, "Too many levels of symbolic links")
+            return stat(path, follow_symlinks=follow_symlinks)
+
+        monkeypatch.setattr(Path, "stat", looping)
+
+        with pytest.raises(SourceError, match="symbolic links"):
+            self.read(tmp_path)
+
     def test_server_file_needs_its_container(self, tmp_path: Path) -> None:
         """Unlike ``.mcp.json``, the open format has no bare server map."""
         write(tmp_path, {"plugin.json": OPEN, "mcp.json": '{"a": {"command": "a"}}'})
@@ -842,6 +861,73 @@ class TestCopyJourneys:
             found.append(json.loads(state.read_text()).get("folders"))
 
         assert found == [["skills/kit"], None], f"Got {found}"
+
+    def test_folder_turned_into_plain_files_is_released(self, sandbox: Sandbox) -> None:
+        """Other items may take over the folder, which is then an ordinary one."""
+        directory = write(sandbox.library, KIT)
+        out = {"target": {"profile": "files", "path": sandbox.root.as_posix()}}
+        configure(sandbox, out, [COPY])
+        sandbox.run("sync")
+        plain = sandbox.library / "files/kit"
+        plain.parent.mkdir()
+        directory.rename(plain)
+        (plain / "x.txt").write_text("x")
+        configure(sandbox, out, [{"include": ["files/kit"]}])
+
+        status, output = sandbox.run("sync")
+
+        state = sandbox.environment.state_directory / "manifests/target.json"
+        assert status == 0, f"Expected the files to replace the plugin, got {output}"
+        assert "folders" not in json.loads(state.read_text()), output
+
+    def test_failed_sync_keeps_the_record_of_a_plugin(
+        self, sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """While some of its files remain, the folder is still a plugin's."""
+        write(sandbox.library, KIT)
+        configure(sandbox, claude(sandbox), [COPY])
+        sandbox.run("sync")
+        configure(sandbox, claude(sandbox), [{**COPY, "exclude": ["plugins/kit"]}])
+
+        unlink = Path.unlink
+
+        def fail(path: Path, *, missing_ok: bool = False) -> None:
+            if path.is_relative_to(sandbox.root):
+                raise PermissionError("in use")
+            unlink(path, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", fail)
+        sandbox.run("sync")
+        monkeypatch.undo()
+
+        manifest = ManifestStore(sandbox.environment.state_directory).load(
+            "target", sandbox.root
+        )
+        assert manifest.folders == ["skills/kit"], f"Got {manifest!r}"
+
+    @pytest.mark.parametrize("folders", [[], ["skills/kit"]])
+    def test_unusable_root_of_a_removed_destination_is_ignored(
+        self, sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch, folders: list[str]
+    ) -> None:
+        """Python 3.12 raises for a root that has become a looping link."""
+        write(sandbox.library, KIT)
+        configure(sandbox, claude(sandbox), [COPY])
+        gone = sandbox.environment.home / "gone"
+        ManifestStore(sandbox.environment.state_directory).save(
+            Manifest("old", str(gone), folders=folders)
+        )
+        resolve = Path.resolve
+
+        def loop(path: Path, *, strict: bool = False) -> Path:
+            if path == gone:
+                raise RuntimeError("Symlink loop")
+            return resolve(path, strict=strict)
+
+        monkeypatch.setattr(Path, "resolve", loop)
+
+        status, output = sandbox.run("sync", "--destination", "target")
+
+        assert status == 0, f"Expected the old destination ignored, got {output}"
 
     def test_folder_already_in_place_is_recorded(self, sandbox: Sandbox) -> None:
         """A sync with nothing to write still records which folder is a plugin."""

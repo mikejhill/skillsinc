@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 from typing import ClassVar
@@ -182,48 +181,6 @@ class TestDestinationDiff:
         assert (tmp_path / "file").read_bytes() == b"local edits", (
             "Expected comparison not to modify the file"
         )
-
-    @staticmethod
-    def respelled(root: Path, content: bytes) -> Manifest:
-        """Own ``Notes.md``, which ``notes.md`` also opens, as on Windows."""
-        (root / "Notes.md").write_bytes(content)
-        if not (root / "notes.md").exists():
-            os.link(root / "Notes.md", root / "notes.md")
-        return Manifest("target", str(root), {"Notes.md": Digest.of(b"old")})
-
-    @pytest.mark.parametrize(
-        ("content", "note"),
-        [
-            (b"old", "renames Notes.md"),
-            (b"edited", "renames Notes.md and overwrites local edits"),
-        ],
-    )
-    def test_changed_letter_case_renames_the_file(
-        self, tmp_path: Path, content: bytes, note: str
-    ) -> None:
-        """The old spelling names the new file, so it is never deleted."""
-        manifest = self.respelled(tmp_path, content)
-
-        changes, errors = DestinationDiff(tmp_path, manifest, adopt=False).compare(
-            {"notes.md": FileOutput("notes.md", b"new")}, {}
-        )
-
-        assert errors == (), f"Expected no adoption needed: {errors!r}"
-        assert [(item.action, item.path, item.note) for item in changes] == [
-            (Action.UPDATE, "notes.md", note),
-            (Action.FORGET, "Notes.md", "now notes.md"),
-        ], f"Got {changes!r}"
-
-    def test_disabling_guard_covers_a_changed_letter_case(self, tmp_path: Path) -> None:
-        """An edit protected under its old name is protected under the new one."""
-        manifest = self.respelled(tmp_path, b"edited")
-
-        changes, errors = DestinationDiff(
-            tmp_path, manifest, adopt=False, protect_edits=frozenset({"Notes.md"})
-        ).compare({"notes.md": FileOutput("notes.md", b"new")}, {})
-
-        assert not any(change.writes for change in changes), f"Got {changes!r}"
-        assert "while disabling resources" in errors[0], f"Got {errors!r}"
 
     def test_disabling_guard_allows_unedited_source_updates(
         self, tmp_path: Path

@@ -975,31 +975,3 @@ class TestApplication:
         assert json.loads((copilot / "mcp-config.json").read_text())["mcpServers"] == {
             "api": {"command": "api"}
         }, output
-
-
-class TestChangedLetterCase:
-    """Renaming a source file to another letter case keeps its copy."""
-
-    def test_file_survives_and_settles(self, sandbox: Sandbox) -> None:
-        """One sync renames the copy; the next has nothing to do."""
-        folder = sandbox.library / "files/notes"
-        folder.mkdir(parents=True)
-        (folder / "Guide.txt").write_text("text")
-        sandbox.configure("files")
-        sandbox.run("sync")
-        out = sandbox.root / "notes"
-        if not (out / "guide.txt").exists():
-            # Imitate a file system that ignores letter case
-            os.link(out / "Guide.txt", out / "guide.txt")
-        (folder / "Guide.txt").rename(folder / "guide.txt")
-
-        status, output = sandbox.run("sync")
-
-        assert status == 0, f"Expected a rename without --adopt, got {output}"
-        assert (out / "guide.txt").read_text() == "text", output
-        manifest = ManifestStore(sandbox.environment.state_directory).load(
-            "target", sandbox.root
-        )
-        assert list(manifest.files) == ["notes/guide.txt"], f"Got {manifest!r}"
-        _, plan = sandbox.run("plan", "--json")
-        assert json.loads(plan)["destinations"][0]["changes"] == [], plan

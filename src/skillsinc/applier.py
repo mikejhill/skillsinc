@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from skillsinc.exceptions import ConflictError
-from skillsinc.manifest import Manifest, ManifestStore, Ownership
+from skillsinc.manifest import ManifestStore, Ownership
 from skillsinc.models import Digest
 from skillsinc.paths import destination_file
 from skillsinc.plan import Action, Change, DestinationPlan, Plan
@@ -129,7 +129,7 @@ class Applier:
             return
         before = (manifest.config, manifest.folders)
         manifest.config = config or manifest.config
-        manifest.folders = self._folders(manifest, plan.folders)
+        manifest.folders = list(plan.folders)
         if (manifest.config, manifest.folders) != before:
             self._store.save(manifest)
 
@@ -175,20 +175,14 @@ class Applier:
                         )
                     )
                     applied += len(step)
+            # Until every change is applied, a former plugin's files may remain
+            manifest.folders = list(plan.folders)
         finally:
             if plan.retired and manifest.empty:
                 self._store.remove(destination.name)
             else:
-                manifest.folders = self._folders(manifest)
                 self._store.save(manifest)
         return DestinationResult(destination.name, applied)
-
-    @staticmethod
-    def _folders(manifest: Manifest, added: Sequence[str] = ()) -> list[str]:
-        """Return the plugin folders that still hold an owned file, sorted."""
-        return sorted(
-            folder for folder in {*manifest.folders, *added} if manifest.inside(folder)
-        )
 
     @staticmethod
     def _steps(changes: Sequence[Change]) -> list[tuple[Change, ...]]:
