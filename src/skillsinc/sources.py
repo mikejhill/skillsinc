@@ -119,8 +119,9 @@ PLUGIN_MANIFESTS: Final = (
     ".github/plugin/plugin.json",
 )
 PLUGIN_SERVER_FILES: Final = (PLUGIN_SERVERS, PORTABLE_SERVERS)
-# Copied even though the default ``exclude`` drops hidden names
+# How a manifest may start a path inside its own plugin
 PLUGIN_ROOT_PREFIX: Final = re.compile(r"^\$\{\w*PLUGIN_ROOT\}/")
+# Copied even though the default ``exclude`` drops hidden names
 PLUGIN_ESSENTIAL: Final = (*PLUGIN_MANIFESTS, PLUGIN_SERVERS, *sorted(PLUGIN_HIDDEN))
 
 
