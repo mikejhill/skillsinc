@@ -227,7 +227,7 @@ class Applier:
             self._prune(target.parent, root)
         else:
             if change.respells:
-                self._respell(root, change.path)
+                self._respell(root, change.path, change.respells)
             self._write(target, change)
 
     # Internals
@@ -241,17 +241,18 @@ class Applier:
             raise ConflictError(msg)
 
     @staticmethod
-    def _respell(root: Path, path: str) -> None:
-        """Rename whatever the disk spells in another letter case than ``path``.
+    def _respell(root: Path, path: str, former: Sequence[str]) -> None:
+        """Rename the file and folders whose letter case changed since ``former``.
 
         A folder that is in use keeps its old spelling, which still opens it.
         """
         folder = root
-        for part in Path(path).parts:
+        spellings = zip(*(Path(name).parts for name in former), strict=True)
+        for part, before in zip(Path(path).parts, spellings, strict=True):
             wanted = folder / part
             try:
                 name = disk_name(folder, part)
-                if name is not None and name != part:
+                if name is not None and name != part and {*before} != {part}:
                     (folder / name).rename(wanted)
             except FileNotFoundError:
                 return

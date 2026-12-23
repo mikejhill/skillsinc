@@ -141,15 +141,34 @@ def disk_name(folder: Path, name: str) -> str | None:
     names = [entry.name for entry in folder.iterdir()]
     if name in names:
         return name
+    try:
+        # Links are compared themselves: one may lead nowhere
+        wanted = (folder / name).lstat()
+    except FileNotFoundError:
+        return None
     return next(
         (
             other
             for other in names
             if other.casefold() == name.casefold()
-            and (folder / other).samefile(folder / name)
+            and os.path.samestat((folder / other).lstat(), wanted)
         ),
         None,
     )
+
+
+def disk_path(root: Path, path: str) -> str | None:
+    """Return how the disk spells the existing ``path`` below ``root``, or None."""
+    found: list[str] = []
+    for part in Path(path).parts:
+        try:
+            name = disk_name(root.joinpath(*found), part)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        if name is None:
+            return None
+        found.append(name)
+    return "/".join(found)
 
 
 def destination_file(root: Path, path: str) -> Path:

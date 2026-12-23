@@ -14,6 +14,7 @@ from skillsinc.applier import Applier
 from skillsinc.diff import DestinationDiff
 from skillsinc.manifest import Manifest, ManifestStore
 from skillsinc.models import Digest, FileOutput
+from skillsinc.paths import disk_path
 from skillsinc.plan import Action, Change
 
 OLD, NEW = "Notes.md", "notes.md"
@@ -112,7 +113,7 @@ class TestRespelledFile:
 
         assert [item.action for item in changes] == [Action.TRACK], f"Got {changes!r}"
 
-    @pytest.mark.parametrize("protected", [OLD, NEW])
+    @pytest.mark.parametrize("protected", [OLD, NEW, "NOTES.md"])
     def test_edit_a_disabled_item_wrote_is_kept(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protected: str
     ) -> None:
@@ -161,6 +162,53 @@ class TestRespelledFile:
             (Action.CREATE, NEW),
             (Action.DELETE, OLD),
         ], f"Got {changes!r}"
+
+    def test_hard_link_below_a_renamed_folder_is_not_taken_over(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each folder is compared by itself, as Windows can set case per folder."""
+        if ignores_case(tmp_path):
+            pytest.skip("needs a file system that tells the two names apart")
+        folder = tmp_path / "Sub"
+        folder.mkdir()
+        (folder / OLD).write_bytes(b"old")
+        os.link(folder / OLD, folder / NEW)
+        (tmp_path / "sub").symlink_to(folder, target_is_directory=True)
+        lstat, entries = Path.lstat, Path.iterdir
+        monkeypatch.setattr(
+            Path,
+            "lstat",
+            lambda path: lstat(folder if path == tmp_path / "sub" else path),
+        )
+        monkeypatch.setattr(
+            Path,
+            "iterdir",
+            lambda path: (item for item in entries(path) if item.name != "sub"),
+        )
+
+        same = disk_path(tmp_path, f"sub/{NEW}"), disk_path(tmp_path, f"Sub/{OLD}")
+
+        assert same == (f"Sub/{NEW}", f"Sub/{OLD}"), f"Got {same}"
+
+    def test_link_in_place_of_the_old_copy_blocks(self, tmp_path: Path) -> None:
+        """A link is never written through or silently released."""
+        try:
+            (tmp_path / OLD).symlink_to(tmp_path / "nowhere")
+        except OSError:
+            pytest.skip("needs permission to create links")
+
+        _, errors = self.compare(tmp_path)
+
+        assert errors, "Expected the link refused"
+        assert "through a link or junction" in errors[0], f"Got {errors!r}"
+
+    @pytest.mark.parametrize("path", ["absent/a", "file/a", "absent"])
+    def test_missing_path_has_no_spelling(self, tmp_path: Path, path: str) -> None:
+        """Neither a missing root nor a file used as a folder is an error."""
+        (tmp_path / "file").touch()
+        root = tmp_path if path != "absent" else tmp_path / "gone"
+
+        assert disk_path(root, path) is None, f"Expected {path} to be absent"
 
 
 class TestRespelledJourney:
@@ -215,6 +263,24 @@ class TestRespelledJourney:
         assert os.listdir(folder / "sub") == ["guide.txt"], output  # noqa: PTH208
         plan = json.loads(sandbox.run("plan", "--json")[1])
         assert plan["destinations"][0]["changes"] == [], f"Got {plan}"
+
+    def test_folder_the_source_did_not_rename_keeps_its_spelling(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The user may have named that folder."""
+        (tmp_path / "Pack").mkdir()
+        (tmp_path / "Pack/Guide.txt").touch()
+        renamed: list[str] = []
+        monkeypatch.setattr(
+            "skillsinc.applier.disk_name", lambda _, name: name.capitalize()
+        )
+        monkeypatch.setattr(
+            Path, "rename", lambda _, target: renamed.append(target.name)
+        )
+
+        Applier._respell(tmp_path, "pack/guide.txt", ("pack/Guide.txt",))
+
+        assert renamed == ["guide.txt"], f"Got {renamed}"
 
     def test_name_in_use_does_not_fail_the_sync(
         self,

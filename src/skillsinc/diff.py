@@ -13,7 +13,7 @@ from skillsinc.entries import EntryFile, JsonDocument, Removal, Setting
 from skillsinc.exceptions import ConflictError
 from skillsinc.manifest import Manifest, OwnedBlock
 from skillsinc.models import Digest, EntryOutput, FileOutput
-from skillsinc.paths import destination_file, disk_name
+from skillsinc.paths import destination_file, disk_path
 from skillsinc.plan import Action, Change
 
 UNMANAGED = "exists but is not managed by SkillSinc; review it, then rerun with --adopt"
@@ -43,7 +43,7 @@ class DestinationDiff:
         self._manifest = manifest
         self._adopt = adopt
         self._outside = outside
-        self._protect_edits = protect_edits
+        self._protect_edits = frozenset(path.casefold() for path in protect_edits)
         self._blocks = ManagedBlock()
         self._former: dict[str, list[str]] = defaultdict(list)
         self._changes: list[Change] = []
@@ -140,11 +140,15 @@ class DestinationDiff:
             if name in self._manifest.files
         }
         if found not in {*owned, wanted}:
-            if any(self._refuse_edited_update(name, path) for name in (path, *former)):
+            if self._refuse_edited_update(path, path):
                 return
             note += " and overwrites local edits"
         matches = found == wanted and not self._mode_differs(output)
-        action = Action.TRACK if matches and self._spelled(path) else Action.UPDATE
+        action = (
+            Action.TRACK
+            if matches and disk_path(self._root, path) == path
+            else Action.UPDATE
+        )
         self._add(action, output, found, note, former)
 
     def _removed_file(self, path: str) -> None:
@@ -349,9 +353,11 @@ class DestinationDiff:
         """Block an overwrite of owned edits in a file a disabled item wrote to.
 
         ``protect_edits`` holds the paths disabled items would render to, so
-        edits elsewhere get the ordinary overwrite.
+        edits elsewhere get the ordinary overwrite. Letter case is ignored,
+        since an item may have been renamed since it wrote the file.
         """
-        if path not in self._protect_edits and self._protect_edits != ALL_PATHS:
+        protected = path.casefold() in self._protect_edits
+        if not protected and self._protect_edits != ALL_PATHS:
             return False
         self._errors.append(
             f"{where}: local edits would be overwritten while disabling resources"
@@ -365,23 +371,12 @@ class DestinationDiff:
 
         Two hard links to one file are two entries, though the file is the
         same. Where neither spelling exists there is nothing to tell apart.
-        """
-        first = destination_file(self._root, path)
-        second = destination_file(self._root, other)
-        if not first.is_file() or not second.is_file():
-            return not first.exists() and not second.exists()
-        return first.samefile(second) and not (
-            self._spelled(path) and self._spelled(other)
-        )
 
-    def _spelled(self, path: str) -> bool:
-        """Return True if the disk spells every part of an existing path this way."""
-        folder = self._root
-        for part in Path(path).parts:
-            if disk_name(folder, part) != part:
-                return False
-            folder /= part
-        return True
+        Raises:
+            ConflictError: If ``other`` is no longer a plain file.
+        """
+        self._check_path(other)
+        return disk_path(self._root, path) == disk_path(self._root, other)
 
     def _add(
         self,
