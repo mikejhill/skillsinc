@@ -99,7 +99,7 @@ class TestReadingFolders:
         )
 
     def test_keeps_essential_hidden_files(self, tmp_path: Path) -> None:
-        """Manifests and server files survive the default exclude; the rest obeys it."""
+        """Manifests and server files arrive; caches and authoring notes do not."""
         write(tmp_path, {**MOD, ".mcp.json": "{}", ".lsp.json": "{}"})
 
         item = self.folder(Builder.source(tmp_path))

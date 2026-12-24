@@ -396,14 +396,15 @@ class TestFilesItems:
     def test_reads_folders_and_single_files_with_exclusions(
         self, tmp_path: Path
     ) -> None:
-        """Folder assets sit under the item name; excluded names are skipped."""
+        """Folder assets sit under the item name; notes and Git data are skipped."""
         folder = tmp_path / "files/acme"
         (folder / "acme-jira").mkdir(parents=True)
         (folder / "acme-java.md").write_bytes(b"---\nname: acme-java\n---\nJava.\r\n")
         (folder / "acme-jira/CONTEXT.md").write_bytes(b"Jira.\n")
         (folder / "INTENT.md").write_bytes(b"Why.\n")
         (folder / ".hidden").write_bytes(b"Hidden.\n")
-        (folder / "acme-jira/notes.intent.md").write_bytes(b"Why.\n")
+        (folder / "acme-jira/.git").mkdir()
+        (folder / "acme-jira/.git/config").write_bytes(b"x")
         script = tmp_path / "files/run.sh"
         script.write_bytes(b"#!/bin/sh\n")
         script.chmod(0o755)
@@ -418,6 +419,7 @@ class TestFilesItems:
             (
                 "files/acme",
                 [
+                    ("acme/.hidden", b"Hidden.\n"),
                     ("acme/acme-java.md", b"---\nname: acme-java\n---\nJava.\r\n"),
                     ("acme/acme-jira/CONTEXT.md", b"Jira.\n"),
                 ],

@@ -71,6 +71,18 @@ class Asset:
 
 
 @dataclass(frozen=True, slots=True)
+class Withheld:
+    """A file or folder inside an item that is not delivered.
+
+    ``path`` is relative to the item; a folder's ends with ``/``. ``secret``
+    marks a name that usually holds credentials.
+    """
+
+    path: str
+    secret: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class Document:
     """A Markdown file split into YAML frontmatter and body.
 
@@ -96,7 +108,8 @@ class Customization:
     accepted adjustments, such as a corrected skill name, reported with the
     plan. ``renamed_by`` is the ``sources.<name>.rename`` key that renamed it.
     ``unexpanded``, on a copied plugin, is why its parts could not be read as
-    items: only routes that copy the plugin can deliver it.
+    items: only routes that copy the plugin can deliver it. ``withheld`` lists
+    what the item's folder holds that is not delivered.
     """
 
     kind: Kind
@@ -112,6 +125,7 @@ class Customization:
     notes: tuple[str, ...] = ()
     renamed_by: str | None = None
     unexpanded: str | None = None
+    withheld: tuple[Withheld, ...] = ()
 
     @property
     def selector(self) -> str:

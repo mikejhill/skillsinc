@@ -12,7 +12,6 @@ import stat
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import replace
-from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Final
 
@@ -25,6 +24,7 @@ from skillsinc.apm import (
     package_files,
 )
 from skillsinc.config import SourceConfig, creatable
+from skillsinc.contents import Contents, plugin_folders
 from skillsinc.entries import JsonDocument
 from skillsinc.exceptions import (
     FrontmatterError,
@@ -39,6 +39,7 @@ from skillsinc.models import (
     Frontmatter,
     JsonValue,
     Kind,
+    Withheld,
     valid_name,
 )
 from skillsinc.remote import RemoteCache
@@ -125,7 +126,7 @@ ABSENT_ERRORS: Final = frozenset({errno.ENOENT, errno.ENOTDIR})
 JSON_ESCAPE: Final = re.compile(r"\\u([0-9a-fA-F]{4})")
 # How a manifest may start a path inside its own plugin
 PLUGIN_ROOT_PREFIX: Final = re.compile(r"^\$\{\w*PLUGIN_ROOT\}/+")
-# Copied even though the default ``exclude`` drops hidden names
+# Copied even if the source's ``exclude`` drops them
 PLUGIN_ESSENTIAL: Final = (*PLUGIN_MANIFESTS, PLUGIN_SERVERS, *sorted(PLUGIN_HIDDEN))
 
 
@@ -322,7 +323,7 @@ class SourceReader:
             return [self._apm_skill(source, manifest)]
         if _probe(skills, folder=True) and any(
             _probe(package / "SKILL.md", folder=False)
-            and not self._excluded(source, package.name)
+            and not source.skips(package.name)
             for package in skills.iterdir()
         ):
             return self._skills(source, skills, bundled=True)
@@ -334,7 +335,7 @@ class SourceReader:
         if _probe(root / "hooks", folder=True) and any(
             path.suffix == ".json"
             and _probe(path, folder=False)
-            and not self._excluded(source, path.name)
+            and not source.skips(path.name)
             for path in (root / "hooks").iterdir()
         ):
             return self._apm_hooks(source, root / "hooks")
@@ -400,7 +401,7 @@ class SourceReader:
         items: list[Customization] = []
         for path in sorted(directory.iterdir()):
             if (
-                self._excluded(source, path.name)
+                source.skips(path.name)
                 or not _probe(path, folder=False)
                 or path.suffix != ".json"
             ):
@@ -533,7 +534,7 @@ class SourceReader:
         """Read every ``<name>/SKILL.md`` package under ``directory``."""
         items: list[Customization] = []
         for package in sorted(directory.iterdir()):
-            if self._excluded(source, package.name) or not _probe(package, folder=True):
+            if source.skips(package.name) or not _probe(package, folder=True):
                 continue
             if bundled and not _probe(package / "SKILL.md", folder=False):
                 # An APM skill bundle may keep shared folders beside its skills
@@ -582,13 +583,18 @@ class SourceReader:
                 f" '{name}', so the copy is named '{name}'",
             )
             document = self._codec.rename(document, name)
-        assets = tuple(
-            asset
-            for asset in self._assets(source, package)
-            if asset.path not in ignored
-        )
+        contents = Contents(source.exclude, shared_root=package == source.path)
+        found, withheld = self._assets(package, contents)
+        assets = tuple(asset for asset in found if asset.path not in ignored)
         return Customization(
-            Kind.SKILL, name, source.name, document, "SKILL.md", assets, notes=notes
+            Kind.SKILL,
+            name,
+            source.name,
+            document,
+            "SKILL.md",
+            assets,
+            notes=notes,
+            withheld=withheld,
         )
 
     def _documents(
@@ -606,7 +612,7 @@ class SourceReader:
         else:
             paths = sorted(directory.iterdir())
         for path in paths:
-            if self._excluded(source, path.name) or not _probe(path, folder=False):
+            if source.skips(path.name) or not _probe(path, folder=False):
                 continue
             stem = self._stem(path.name, SUFFIXES[kind])
             if stem is None:
@@ -652,7 +658,7 @@ class SourceReader:
             directories[:] = sorted(
                 name
                 for name in directories
-                if not self._excluded(source, name)
+                if not source.skips(name)
                 and not self._linked(Path(root) / name)
                 and (Path(root) / name).resolve() not in reserved
             )
@@ -694,7 +700,7 @@ class SourceReader:
         items: list[Customization] = []
         for path in sorted(directory.iterdir()):
             if (
-                self._excluded(source, path.name)
+                source.skips(path.name)
                 or not _probe(path, folder=False)
                 or path.suffix != ".json"
             ):
@@ -735,7 +741,7 @@ class SourceReader:
         items: list[Customization] = []
         for path in sorted(directory.iterdir()):
             if (
-                self._excluded(source, path.name)
+                source.skips(path.name)
                 or not _probe(path, folder=False)
                 or path.suffix != ".md"
             ):
@@ -763,7 +769,7 @@ class SourceReader:
         """
         items: dict[str, Customization] = {}
         for path in sorted(directory.iterdir()):
-            if self._excluded(source, path.name):
+            if source.skips(path.name):
                 continue
             folder = _probe(path, folder=True)
             if not folder and not _probe(path, folder=False):
@@ -778,12 +784,14 @@ class SourceReader:
                     source, Kind.FILES, path.name, path.name, error
                 )
                 continue
+            withheld: tuple[Withheld, ...] = ()
             try:
                 name = self._name(path.name, path)
                 if folder:
+                    contents = Contents(source.exclude)
+                    found, withheld = self._assets(path, contents, entry=None)
                     assets = tuple(
-                        replace(asset, path=f"{name}/{asset.path}")
-                        for asset in self._assets(source, path, entry=None)
+                        replace(asset, path=f"{name}/{asset.path}") for asset in found
                     )
                 else:
                     assets = (self._asset(path, name),)
@@ -801,6 +809,7 @@ class SourceReader:
                 name,
                 assets,
                 refusal=refusal,
+                withheld=withheld,
             )
         return list(items.values())
 
@@ -808,7 +817,7 @@ class SourceReader:
         """Read each ``<plugin>/`` folder's items."""
         items: list[Customization] = []
         for root in sorted(directory.iterdir()):
-            if self._excluded(source, root.name) or not _probe(root, folder=True):
+            if source.skips(root.name) or not _probe(root, folder=True):
                 continue
             items.extend(self._plugin(source, root, self._name(root.name, root)))
         return items
@@ -840,10 +849,14 @@ class SourceReader:
     def _folder(self, source: SourceConfig, root: Path, plugin: str) -> Customization:
         """Return a plugin's whole folder as one item, kept byte for byte.
 
-        The source's ``exclude`` patterns apply, except to the hidden files a
-        harness needs to load the plugin at all.
+        Withheld names stay out, except the files a harness needs to load the
+        plugin at all.
         """
-        assets = {asset.path: asset for asset in self._assets(source, root, entry=None)}
+        contents = Contents(
+            source.exclude, notes=plugin_folders, shared_root=root == source.path
+        )
+        found, withheld = self._assets(root, contents, entry=None)
+        assets = {asset.path: asset for asset in found}
         for path in PLUGIN_ESSENTIAL:
             if path not in assets and _probe(root / path, folder=False):
                 # Windows and macOS also find ``Plugin.json`` by this name
@@ -862,6 +875,7 @@ class SourceReader:
             ),
             plugin=plugin,
             refusal=self._folder_refusal(source, plugin, assets),
+            withheld=tuple(item for item in withheld if item.path not in assets),
         )
 
     def _folder_refusal(
@@ -928,8 +942,7 @@ class SourceReader:
                 unsynced.extend(
                     f"{part}/{path.name}/"
                     for path in sorted(folder.iterdir(), key=lambda path: path.name)
-                    if not self._excluded(source, path.name)
-                    and _probe(path, folder=True)
+                    if not source.skips(path.name) and _probe(path, folder=True)
                 )
         expanded.extend(self._plugin_mcp(source, root, unsynced, portable=portable))
         if not expanded and not source.copies:
@@ -1158,21 +1171,31 @@ class SourceReader:
             raise FrontmatterError(msg) from err
 
     def _assets(
-        self, source: SourceConfig, package: Path, entry: str | None = "SKILL.md"
-    ) -> list[Asset]:
-        """Collect a folder's files except ``entry``, skipping excluded names."""
+        self, package: Path, contents: Contents, entry: str | None = "SKILL.md"
+    ) -> tuple[list[Asset], tuple[Withheld, ...]]:
+        """Collect a folder's files except ``entry``, and what stays out."""
         assets: list[Asset] = []
+        withheld: list[Withheld] = []
         for root, directories, files in os.walk(package, onerror=self._walk_error):
-            directories[:] = sorted(
-                name for name in directories if not self._excluded(source, name)
-            )
-            for file_name in sorted(files):
-                path = Path(root) / file_name
-                relative = path.relative_to(package).as_posix()
-                if relative == entry or self._excluded(source, file_name):
+            folder = Path(root).relative_to(package)
+            entered: list[str] = []
+            for name in sorted(directories):
+                kept_out = contents.withhold((folder / name).as_posix())
+                if kept_out is None:
+                    entered.append(name)
+                else:
+                    withheld.append(replace(kept_out, path=f"{kept_out.path}/"))
+            directories[:] = entered
+            for name in sorted(files):
+                relative = (folder / name).as_posix()
+                if relative == entry:
                     continue
-                assets.append(self._asset(path, relative))
-        return assets
+                kept_out = contents.withhold(relative)
+                if kept_out is None:
+                    assets.append(self._asset(Path(root) / name, relative))
+                else:
+                    withheld.append(kept_out)
+        return assets, tuple(sorted(withheld, key=lambda item: item.path))
 
     @staticmethod
     def _asset(path: Path, relative: str) -> Asset:
@@ -1288,7 +1311,7 @@ class SourceReader:
             name = path.name
             if name in PLUGIN_EXPANDED or name in known:
                 continue
-            if self._excluded(source, name) and name not in PLUGIN_HIDDEN:
+            if source.skips(name) and name not in PLUGIN_HIDDEN:
                 continue
             if _probe(path, folder=True):
                 found.append(f"{name}/")
@@ -1420,11 +1443,6 @@ class SourceReader:
         return Customization(
             kind, name, source.name, UNREADABLE, file_name, error=str(error)
         )
-
-    @staticmethod
-    def _excluded(source: SourceConfig, name: str) -> bool:
-        """Return True if ``name`` matches one of the source's exclude patterns."""
-        return any(fnmatchcase(name, pattern) for pattern in source.exclude)
 
     @staticmethod
     def _stem(file_name: str, suffix: str) -> str | None:

@@ -21,6 +21,8 @@ from skillsinc.profiles.registry import ProfileRegistry
 from skillsinc.schedule import parse_interval
 
 CONFIG_VERSION: Final = 1
+# Names no item is read from; what an item's own folder holds is judged by
+# ``contents`` instead (decision 0041)
 DEFAULT_EXCLUDE: Final = (".*", "INTENT.md", "*.intent.md", "__pycache__", "*.pyc")
 ALL_ITEMS: Final = ("*/*",)
 # Names no item can have; a pattern without a class matching both matches any name
@@ -111,7 +113,8 @@ class SourceConfig:
     name: str
     path: Path
     layout: Mapping[Kind, str]
-    exclude: tuple[str, ...] = DEFAULT_EXCLUDE
+    exclude: tuple[str, ...] | None = None
+    """Names never read, at any depth, or None for the defaults (decision 0041)."""
     plugins: str = PLUGINS
     disabled: tuple[str, ...] = ()
     remote: RemoteConfig | None = None
@@ -127,6 +130,11 @@ class SourceConfig:
     """Whether an APM package's MCP servers become items (decision 0030)."""
     copies: bool = False
     """Whether a route copies this source's plugins, so they are read whole too."""
+
+    def skips(self, name: str) -> bool:
+        """Return True if no item is read from a file or folder called ``name``."""
+        patterns = DEFAULT_EXCLUDE if self.exclude is None else self.exclude
+        return any(fnmatchcase(name, pattern) for pattern in patterns)
 
     def includes(self, item: Customization) -> bool:
         """Return True if ``item`` matches one of the source's ``include`` selectors."""
@@ -259,6 +267,10 @@ class Table:
         if not isinstance(value, str) or not value:
             self._fail(key, "a non-empty string")
         return value
+
+    def has(self, key: str) -> bool:
+        """Return True if ``key`` is present, whatever its value."""
+        return key in self._data
 
     def strings(self, key: str, default: tuple[str, ...] = ()) -> tuple[str, ...]:
         """Return a list of strings, or ``default`` when absent."""
@@ -457,7 +469,7 @@ class ConfigLoader:
             )
             raise ConfigurationError(msg)
         layout, plugins = self._layout(layout_table)
-        exclude = table.strings("exclude", DEFAULT_EXCLUDE)
+        exclude = table.strings("exclude") if table.has("exclude") else None
         include = self._selectors(name, table, "include", ALL_ITEMS)
         if not include:
             msg = (
