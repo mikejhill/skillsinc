@@ -412,10 +412,24 @@ class Reporter:
                 lines.append(f"  skipped (lossy) {skip.item}: {skip.reason}")
             elif self._verbose:
                 lines.append(f"  skipped {skip.item}: {skip.reason}")
+        lines.extend(self._withheld_text(plan))
         if self._verbose:
             lines.extend(f"  note: {note}" for note in plan.notes)
         if not plan.errors and not plan.changes:
             lines.append("  up to date")
+        return lines
+
+    def _withheld_text(self, plan: DestinationPlan) -> list[str]:
+        """Return a line per item with files left out; likely secrets always show."""
+        lines: list[str] = []
+        for entry in plan.withheld:
+            sensitive = [file.path for file in entry.files if file.sensitive]
+            others = [file.path for file in entry.files if not file.sensitive]
+            if sensitive:
+                names = ", ".join(sensitive)
+                lines.append(f"  withheld (may hold secrets) {entry.item}: {names}")
+            if others and self._verbose:
+                lines.append(f"  withheld {entry.item}: {', '.join(others)}")
         return lines
 
     @staticmethod
@@ -532,6 +546,11 @@ class Reporter:
             "skipped": [
                 {"item": skip.item, "reason": skip.reason, "lossy": skip.lossy}
                 for skip in plan.skipped
+            ],
+            "withheld": [
+                {"item": entry.item, "path": file.path, "sensitive": file.sensitive}
+                for entry in plan.withheld
+                for file in entry.files
             ],
             "notes": list(plan.notes),
             "applied": result.applied if result else 0,

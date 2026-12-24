@@ -27,6 +27,7 @@ graph LR
 | `config`                      | Parse and validate `config.json` (JSONC) into frozen dataclasses       |
 | `conditions`, `selection`     | Define sync profiles; choose the active ones and narrow routes to them |
 | `sources`                     | Read a library completely, expanding plugins, or raise `SourceError`   |
+| `contents`                    | Decide which files inside an item are delivered, and which are not     |
 | `remote`                      | Refresh Git sources into last-known-good cached checkouts              |
 | `renames`                     | Rename or remove a path, waiting out programs that hold it open        |
 | `secrets`                     | Resolve `${secret:NAME}` in MCP servers from this machine's secrets    |

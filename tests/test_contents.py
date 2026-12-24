@@ -1,0 +1,274 @@
+"""Tests for which files inside an item are delivered (decision 0041)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from tests.conftest import Sandbox
+
+from skillsinc.contents import Contents, plugin_folders
+
+SKILL = "---\nname: {name}\ndescription: D\n---\nBody.\n"
+
+
+def _write(root: Path, files: dict[str, str]) -> None:
+    for path, text in files.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+
+class TestContents:
+    """The default judgement of one path inside an item."""
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "assets/.gitignore",
+            "assets/.gitattributes",
+            "assets/.editorconfig",
+            "assets/.github",
+            "assets/.vscode",
+            "assets/.env.example",
+            "assets/.env.sample",
+            "scripts/.node-version",
+            "scripts/.npmrc",
+            "scripts/.coveragerc",
+            "references/.x",
+            ".top",
+            "assets/INTENT.md",
+            "assets/a.intent.md",
+        ],
+    )
+    def test_delivers_an_items_own_files(self, path: str) -> None:
+        """Dotfiles and nested templates belong to the item."""
+        assert Contents().withhold(path) is None, f"Expected {path} to be delivered"
+
+    @pytest.mark.parametrize(
+        ("path", "sensitive"),
+        [
+            (".env", True),
+            ("scripts/.env.local", True),
+            ("scripts/.ENV", True),
+            (".envrc", True),
+            (".netrc", True),
+            (".ssh", True),
+            (".git", False),
+            ("scripts/.venv", False),
+            ("scripts/.pytest_cache", False),
+            ("scripts/.coverage", False),
+            ("scripts/__pycache__", False),
+            ("scripts/a.pyc", False),
+            ("assets/.DS_Store", False),
+            ("assets/._a.txt", False),
+            ("assets/.a.txt.swp", False),
+            ("INTENT.md", False),
+            ("a.intent.md", False),
+        ],
+    )
+    def test_withholds_secrets_junk_and_notes(
+        self, path: str, *, sensitive: bool
+    ) -> None:
+        """Names that belong to one machine, or may hold secrets, stay out."""
+        found = Contents().withhold(path)
+        assert found is not None, f"Expected {path} to be withheld"
+        assert found.sensitive is sensitive, (
+            f"Expected sensitive={sensitive}, got {found!r}"
+        )
+
+    @pytest.mark.parametrize(
+        ("path", "kept_out"),
+        [
+            ("INTENT.md", True),
+            ("skills/INTENT.md", True),
+            ("skills/a/INTENT.md", True),
+            ("agents/a.intent.md", True),
+            ("commands/a.intent.md", True),
+            ("skills/a/assets/INTENT.md", False),
+            ("hooks/INTENT.md", False),
+            ("hooks/a/INTENT.md", False),
+        ],
+    )
+    def test_plugin_notes_beside_its_items(self, path: str, *, kept_out: bool) -> None:
+        """A plugin holds items of its own, so their notes stay out too."""
+        found = Contents(notes=plugin_folders).withhold(path)
+        assert (found is not None) is kept_out, f"Unexpected result {found!r}"
+
+    def test_shared_root_keeps_repository_dotfiles_out(self) -> None:
+        """A whole repository's top-level dotfiles configure the repository."""
+        contents = Contents(shared_root=True)
+        found = [
+            path
+            for path in (".github", ".gitignore", "a.txt", "assets/.gitignore")
+            if contents.withhold(path) is None
+        ]
+        assert found == ["a.txt", "assets/.gitignore"], f"Got {found!r}"
+
+    def test_a_custom_exclude_replaces_every_default(self) -> None:
+        """The user's own list applies by name at any depth, and nothing else does."""
+        contents = Contents((".*", "INTENT.md"))
+        dropped = [
+            path
+            for path in ("a/.gitignore", "a/INTENT.md", "a/b.pyc")
+            if contents.withhold(path) is not None
+        ]
+        assert dropped == ["a/.gitignore", "a/INTENT.md"], f"Got {dropped!r}"
+        assert Contents(()).withhold(".env") is None, "Expected no default to remain"
+
+
+FILES = {
+    "assets/.github/workflows/ci.yml": "ci",
+    "assets/.gitignore": "x",
+    "assets/INTENT.md": "template",
+    "INTENT.md": "why",
+    ".env": "TOKEN=1",
+    ".venv/bin/a": "a",
+}
+DELIVERED = {
+    "assets/.github/workflows/ci.yml",
+    "assets/.gitignore",
+    "assets/INTENT.md",
+}
+WITHHELD = [(".env", True), (".venv/", False), ("INTENT.md", False)]
+ITEMS = {
+    "skills": ("skills/demo", {"SKILL.md": SKILL.format(name="demo")}, "skills/demo"),
+    "files": ("files/demo", {"a.md": "a"}, "demo"),
+    "plugins": (
+        "plugins/demo",
+        {".claude-plugin/plugin.json": '{"name": "demo"}'},
+        "skills/demo",
+    ),
+}
+
+
+class TestDelivery:
+    """What reaches a destination, and what the reports say about the rest."""
+
+    @staticmethod
+    def configure(
+        sandbox: Sandbox, kind: str, **source: object
+    ) -> tuple[str, set[str]]:
+        """Write one item of ``kind`` holding ``FILES``; return its folder and entry."""
+        folder, entry, placed = ITEMS[kind]
+        _write(sandbox.library / folder, {**entry, **FILES})
+        profile = "files" if kind == "files" else "claude"
+        config = {
+            "version": 1,
+            "sources": {"l": {"path": sandbox.library.as_posix(), **source}},
+            "destinations": {
+                "target": {"profile": profile, "path": sandbox.root.as_posix()}
+            },
+            "routes": [
+                {
+                    "sources": ["l"],
+                    "destinations": ["target"],
+                    "include": [folder],
+                    "plugins": "copy",
+                }
+            ],
+        }
+        sandbox.config_path.parent.mkdir(parents=True, exist_ok=True)
+        sandbox.config_path.write_text(json.dumps(config), encoding="utf-8")
+        return placed, set(entry)
+
+    @staticmethod
+    def tree(root: Path) -> set[str]:
+        """Return every file under ``root`` as relative paths."""
+        return {
+            path.relative_to(root).as_posix()
+            for path in root.rglob("*")
+            if path.is_file()
+        }
+
+    @pytest.mark.parametrize("kind", list(ITEMS))
+    def test_every_folder_kind_ships_its_dotfiles(
+        self, sandbox: Sandbox, kind: str
+    ) -> None:
+        """Skills, ``files`` folders, and copied plugins follow one rule."""
+        placed, entry = self.configure(sandbox, kind)
+
+        status, text = sandbox.run("sync", "--json")
+
+        assert status == 0, f"Expected a clean sync, got {text}"
+        assert self.tree(sandbox.root / placed) == DELIVERED | entry, (
+            f"Unexpected delivery for {kind}"
+        )
+        (destination,) = json.loads(text)["destinations"]
+        found = [
+            (entry["path"], entry["sensitive"]) for entry in destination["withheld"]
+        ]
+        assert found == WITHHELD, f"Expected every withheld file, got {found!r}"
+
+    def test_text_always_names_likely_secrets(self, sandbox: Sandbox) -> None:
+        """Routine junk needs ``--verbose``; a file that may be a secret does not."""
+        self.configure(sandbox, "skills")
+        likely = "withheld (may hold secrets) l:skills/demo: .env"
+        rest = "withheld l:skills/demo: .venv/, INTENT.md"
+
+        _, brief = sandbox.run("plan")
+        _, verbose = sandbox.run("plan", "--verbose")
+
+        assert likely in brief, f"Expected the secret named, got {brief}"
+        assert rest not in brief, f"Expected no routine names, got {brief}"
+        assert likely in verbose, f"Expected the secret named, got {verbose}"
+        assert rest in verbose, f"Expected the other names, got {verbose}"
+
+    def test_a_custom_exclude_works_as_before(self, sandbox: Sandbox) -> None:
+        """The old default, written out, still drops names at every depth."""
+        placed, entry = self.configure(
+            sandbox, "skills", exclude=[".*", "INTENT.md", "__pycache__"]
+        )
+
+        status, text = sandbox.run("sync")
+
+        assert status == 0, f"Expected a clean sync, got {text}"
+        assert self.tree(sandbox.root / placed) == entry, "Expected SKILL.md alone"
+        assert "may hold secrets" not in text, f"Expected no secret notice, got {text}"
+
+    def test_hidden_folders_are_still_not_items(self, sandbox: Sandbox) -> None:
+        """A draft skill in a hidden folder is neither delivered nor an error."""
+        self.configure(sandbox, "skills")
+        _write(sandbox.library / "skills/.draft", {"SKILL.md": "broken"})
+        config = json.loads(sandbox.config_path.read_text("utf-8"))
+        config["routes"][0]["include"] = ["skills/*"]
+        sandbox.config_path.write_text(json.dumps(config), encoding="utf-8")
+
+        status, text = sandbox.run("sync")
+
+        assert status == 0, f"Expected .draft to be ignored, got {text}"
+        assert not (sandbox.root / "skills/.draft").exists(), "Expected no draft"
+
+    def test_a_package_that_is_one_skill_keeps_repository_files_out(
+        self, sandbox: Sandbox
+    ) -> None:
+        """An APM skill at the repository root ships no repository settings."""
+        _write(
+            sandbox.library / "pkg",
+            {
+                "SKILL.md": SKILL.format(name="pkg"),
+                ".gitignore": "x",
+                ".github/workflows/ci.yml": "ci",
+                "assets/.gitignore": "x",
+            },
+        )
+        package = Sandbox(sandbox.environment, sandbox.library / "pkg")
+        self.configure(package, "files", format="apm")
+        config = json.loads(package.config_path.read_text("utf-8"))
+        config["routes"][0]["include"] = ["skills/*"]
+        config["destinations"]["target"]["profile"] = "claude"
+        package.config_path.write_text(json.dumps(config), encoding="utf-8")
+
+        status, text = package.run("sync")
+
+        assert status == 0, f"Expected a clean sync, got {text}"
+        found = {
+            path
+            for path in self.tree(package.root / "skills/pkg")
+            if "/." in f"/{path}"
+        }
+        assert "assets/.gitignore" in found, f"Expected the nested file, got {found!r}"
+        assert not found & {".gitignore", ".github/workflows/ci.yml"}, (
+            f"Expected no repository settings, got {found!r}"
+        )

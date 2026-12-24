@@ -25,7 +25,7 @@ from skillsinc.models import (
     Rendering,
 )
 from skillsinc.paths import Environment
-from skillsinc.plan import Change, DestinationPlan, Plan, Skip
+from skillsinc.plan import Change, DestinationPlan, ItemWithheld, Plan, Skip
 from skillsinc.profiles.registry import ProfileRegistry
 from skillsinc.sources import UNREADABLE, SourceReader
 
@@ -97,6 +97,7 @@ class DesiredState:
     origins: dict[str, str] = field(default_factory=dict)
     contributors: dict[str, set[str]] = field(default_factory=dict)
     skipped: list[Skip] = field(default_factory=list)
+    withheld: list[ItemWithheld] = field(default_factory=list)
     delivered: list[str] = field(default_factory=list)
     depends_on: set[str] = field(default_factory=set)
     requires: list[tuple[Path, str]] = field(default_factory=list)
@@ -105,6 +106,12 @@ class DesiredState:
     identities: dict[str, str] = field(default_factory=dict)
     folders: dict[str, str] = field(default_factory=dict)
     """Each folder one item owns alone, by the item's label."""
+
+    def deliver(self, label: str, item: Customization) -> None:
+        """Record that ``item`` arrives, and what its folder holds that does not."""
+        self.delivered.append(label)
+        if item.withheld:
+            self.withheld.append(ItemWithheld(label, item.withheld))
 
 
 class Planner:
@@ -476,6 +483,7 @@ class Planner:
             destination,
             changes=() if errors else changes,
             skipped=tuple(desired.skipped),
+            withheld=tuple(desired.withheld),
             notes=tuple(desired.notes),
             errors=errors,
             delivered=tuple(desired.delivered),
@@ -866,7 +874,7 @@ class Planner:
             if not self._claim(desired, label, rendering.identity):
                 continue
             desired.notes.extend(f"{label}: {note}" for note in (*losses, *item.notes))
-            desired.delivered.append(label)
+            desired.deliver(label, item)
             self._add_files(desired, label, rendering)
             for block in rendering.blocks:
                 desired.blocks.setdefault(block.path, []).append((label, block.text))

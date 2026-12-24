@@ -175,7 +175,7 @@
         },
         "exclude": {
           "$ref": "#/$defs/texts",
-          "description": "File and directory names never read."
+          "description": "File and directory names never read, at any depth. Replaces the built-in defaults, which keep secrets, caches, and authoring notes out."
         },
         "include": {
           "$ref": "#/$defs/selectors",

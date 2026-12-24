@@ -33,7 +33,7 @@ This reference follows `main`. `--with-guidance` requires 0.3.0 or later; check
 | `-p`, `--profile NAME`     | plan, sync, profiles                                          | Apply only these [sync profiles](configuration.md#profiles); repeatable, comma-separated, globs. Default: `$SKILLSINC_PROFILES`, else each profile's `default` and `when`                                   |
 | `--adopt`                  | plan, sync                                                    | Take ownership of existing files instead of blocking                                                                                                                                                        |
 | `--json`                   | plan, sync, status, history, profiles                         | Print the JSON report instead of text                                                                                                                                                                       |
-| `-v`, `--verbose`          | plan, sync                                                    | List unsupported items, accepted losses, and every skill file                                                                                                                                               |
+| `-v`, `--verbose`          | plan, sync                                                    | List unsupported items, accepted losses, every skill file, and files left out of items                                                                                                                      |
 | `--trigger NAME`           | sync                                                          | What started this sync, as `history` shows it: `manual` (default), `scheduled`, `tray`, `tray-scheduled`, or `tray-startup`. `schedule install` registers `--trigger scheduled`                             |
 | `-n`, `--limit N`          | history                                                       | Show the newest N runs (default 20)                                                                                                                                                                         |
 | `--log-file PATH`          | plan, sync                                                    | Append the report and diagnostics to PATH under a timestamped header instead of printing them; rotates to `PATH.1` past 1 MiB                                                                               |
@@ -82,7 +82,11 @@ A run lock (`$XDG_STATE_HOME/skillsinc/sync.lock`, or `.config/skillsinc/state/s
   "source_warnings": {},
   "warnings": [],
   "configuration": [],
-  "profiles": {"origin": "defaults", "active": ["work"], "inactive_destinations": ["vscode"]},
+  "profiles": {
+    "origin": "defaults",
+    "active": ["work"],
+    "inactive_destinations": ["vscode"]
+  },
   "destinations": [
     {
       "name": "claude",
@@ -92,10 +96,23 @@ A run lock (`$XDG_STATE_HOME/skillsinc/sync.lock`, or `.config/skillsinc/state/s
       "blocked": false,
       "errors": [],
       "changes": [
-        {"action": "create", "path": "skills/review/SKILL.md", "block": false, "entry": null, "note": ""}
+        {
+          "action": "create",
+          "path": "skills/review/SKILL.md",
+          "block": false,
+          "entry": null,
+          "note": ""
+        }
       ],
       "skipped": [
-        {"item": "library:prompts/review", "reason": "uses VS Code variables ...", "lossy": true}
+        {
+          "item": "library:prompts/review",
+          "reason": "uses VS Code variables ...",
+          "lossy": true
+        }
+      ],
+      "withheld": [
+        { "item": "library:skills/review", "path": ".env", "sensitive": true }
       ],
       "notes": [],
       "applied": 0
@@ -104,22 +121,23 @@ A run lock (`$XDG_STATE_HOME/skillsinc/sync.lock`, or `.config/skillsinc/state/s
 }
 ```
 
-| Field                    | Meaning                                                                                                                                                          |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ok`                     | False if any source failed, destination blocked, or apply step failed                                                                                            |
-| `applied`                | True for `sync`                                                                                                                                                  |
-| `project`                | Project root of a project configuration, else null                                                                                                               |
-| `source_errors`          | Source name to error message                                                                                                                                     |
-| `source_warnings`        | Source name to warning: a remote served from its last good checkout                                                                                              |
-| `warnings`               | Non-blocking problems, such as an `include` selector matching nothing                                                                                            |
-| `configuration`          | Config file and `config.schema.json` changes (see configuration)                                                                                                 |
-| `profiles`               | Null without [sync profiles](configuration.md#profiles); else `origin` (`command line`, `SKILLSINC_PROFILES`, `defaults`), `active`, and destinations left alone |
-| `destinations[].retired` | True if removed from the configuration; `profile` is null                                                                                                        |
-| `destinations[].errors`  | Blocking errors; also apply failures after `sync`                                                                                                                |
-| `destinations[].changes` | `entry` names the `container/key` changed inside a shared JSON file                                                                                              |
-| `destinations[].skipped` | Items not delivered; `lossy` marks ones `allow_lossy` would accept                                                                                               |
-| `destinations[].notes`   | Losses accepted through `allow_lossy`                                                                                                                            |
-| `destinations[].applied` | Number of changes applied by `sync`                                                                                                                              |
+| Field                     | Meaning                                                                                                                                                          |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`                      | False if any source failed, destination blocked, or apply step failed                                                                                            |
+| `applied`                 | True for `sync`                                                                                                                                                  |
+| `project`                 | Project root of a project configuration, else null                                                                                                               |
+| `source_errors`           | Source name to error message                                                                                                                                     |
+| `source_warnings`         | Source name to warning: a remote served from its last good checkout                                                                                              |
+| `warnings`                | Non-blocking problems, such as an `include` selector matching nothing                                                                                            |
+| `configuration`           | Config file and `config.schema.json` changes (see configuration)                                                                                                 |
+| `profiles`                | Null without [sync profiles](configuration.md#profiles); else `origin` (`command line`, `SKILLSINC_PROFILES`, `defaults`), `active`, and destinations left alone |
+| `destinations[].retired`  | True if removed from the configuration; `profile` is null                                                                                                        |
+| `destinations[].errors`   | Blocking errors; also apply failures after `sync`                                                                                                                |
+| `destinations[].changes`  | `entry` names the `container/key` changed inside a shared JSON file                                                                                              |
+| `destinations[].skipped`  | Items not delivered; `lossy` marks ones `allow_lossy` would accept                                                                                               |
+| `destinations[].withheld` | Files [left out](configuration.md#what-is-left-out) of delivered items, by path inside the item; `sensitive` marks likely credentials                            |
+| `destinations[].notes`    | Losses accepted through `allow_lossy`                                                                                                                            |
+| `destinations[].applied`  | Number of changes applied by `sync`                                                                                                                              |
 
 ## Source status
 

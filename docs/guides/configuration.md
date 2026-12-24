@@ -95,19 +95,19 @@ Optional. A directory, relative to the file, that makes this a [project configur
 
 ## `sources.<name>`
 
-| Key        | Required | Default                                                                                        | Meaning                                                               |
-| ---------- | -------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `path`     | one of   | —                                                                                              | Library directory                                                     |
-| `github`   | one of   | —                                                                                              | GitHub repository `owner/repo`; see [remote sources](#remote-sources) |
-| `git`      | one of   | —                                                                                              | Any Git URL; see [remote sources](#remote-sources)                    |
-| `exclude`  | no       | `[".*", "INTENT.md", "*.intent.md", "__pycache__", "*.pyc"]`                                   | File and directory names never read                                   |
-| `include`  | no       | `["*/*"]`                                                                                      | Resource selectors this source offers; others are left out            |
-| `disabled` | no       | `[]`                                                                                           | Resource selectors suppressed across every route from this source     |
-| `rename`   | no       | `{}`                                                                                           | New item names by exact selector; see below                           |
-| `secrets`  | no       | `true` for `path`, `false` for `github`/`git`                                                  | Let MCP servers use [this machine's secrets](#mcp-server-secrets)     |
-| `layout`   | no       | `skills`, `instructions`, `agents`, `prompts`, `mcp`, `resources`, `hooks`, `files`, `plugins` | Object mapping a kind (or `plugins`) to its subdirectory              |
-| `format`   | no       | `"library"`                                                                                    | `"apm"` reads the directory as one [APM package](#apm-packages)       |
-| `mcp`      | no       | `true` for `path`, `false` for `github`/`git`                                                  | Format `apm` only: sync the package's MCP servers                     |
+| Key        | Required | Default                                                                                        | Meaning                                                                  |
+| ---------- | -------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `path`     | one of   | —                                                                                              | Library directory                                                        |
+| `github`   | one of   | —                                                                                              | GitHub repository `owner/repo`; see [remote sources](#remote-sources)    |
+| `git`      | one of   | —                                                                                              | Any Git URL; see [remote sources](#remote-sources)                       |
+| `exclude`  | no       | see [below](#what-is-left-out)                                                                 | File and directory names never read, at any depth; replaces the defaults |
+| `include`  | no       | `["*/*"]`                                                                                      | Resource selectors this source offers; others are left out               |
+| `disabled` | no       | `[]`                                                                                           | Resource selectors suppressed across every route from this source        |
+| `rename`   | no       | `{}`                                                                                           | New item names by exact selector; see below                              |
+| `secrets`  | no       | `true` for `path`, `false` for `github`/`git`                                                  | Let MCP servers use [this machine's secrets](#mcp-server-secrets)        |
+| `layout`   | no       | `skills`, `instructions`, `agents`, `prompts`, `mcp`, `resources`, `hooks`, `files`, `plugins` | Object mapping a kind (or `plugins`) to its subdirectory                 |
+| `format`   | no       | `"library"`                                                                                    | `"apm"` reads the directory as one [APM package](#apm-packages)          |
+| `mcp`      | no       | `true` for `path`, `false` for `github`/`git`                                                  | Format `apm` only: sync the package's MCP servers                        |
 
 A missing kind directory means the library has none of that kind. Each `plugins/<plugin>/` directory is expanded into the kinds above ([decision 0005](../decisions/0005-plugins-expand-into-kinds.md)); a plugin manifest that names a different plugin or relocates `skills`, `agents`, `commands`, or `mcpServers` fails the source, as does a missing library directory. A route can also [copy a plugin whole](#copy-whole-plugins). Plugins in Claude Code's layout and in the open [Agent Plugins](https://agent-plugins.org) 1.x format are both read; see [harness profiles](harness-profiles.md#plugins).
 
@@ -118,6 +118,25 @@ A skill whose frontmatter `name` differs from its directory is accepted, as the 
 An error scanning a nested skill directory also fails the whole source. Its
 destinations stay unchanged, so an unreadable asset directory is never treated
 as an intentional removal of its files.
+
+### What is left out
+
+Without an `exclude`, SkillSinc asks two separate questions ([decision 0041](../decisions/0041-dotfiles-inside-items.md), **changed after 0.16.0**; earlier versions drop every dotfile):
+
+- **Is it an item?** Hidden names, `INTENT.md`, `*.intent.md`, `__pycache__`, and `*.pyc` never are, so a skill in `skills/.draft/` is not synced.
+- **Is it delivered with its item?** Everything in a skill, a `files` folder, or a copied plugin is, dotfiles included, except:
+
+| Left out         | Names, at any depth unless noted                                                                                                                                                             |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Likely secrets   | `.env`, `.env.*` (but `.env.example`, `.env.sample`, `.env.template`, and `.env.dist` are delivered), `.envrc`, `.netrc`, `.pypirc`, `.pgpass`, `.git-credentials`, `.aws`, `.gnupg`, `.ssh` |
+| Version control  | `.git`, `.hg`, `.svn`, `.jj`, `.bzr`                                                                                                                                                         |
+| Local state      | `.venv`, `__pycache__`, `.pytest_cache`, `.DS_Store`, and similar environments, caches, and leftovers; [`contents.py`](../../src/skillsinc/contents.py) has the full list                    |
+| Authoring notes  | `INTENT.md` and `*.intent.md` at the top of the item; in a copied plugin, also beside its skills, agents, and commands                                                                       |
+| Repository files | Top-level dotfiles of an [APM package](#apm-packages) that is itself one skill or plugin                                                                                                     |
+
+`skillsinc plan --verbose` lists the files left out of each item; likely secrets are named without it too. The list judges names, not contents, so keep tokens out of files such as `.npmrc`.
+
+Setting `exclude` replaces **all** of these defaults with your own names, applied to items and their contents alike. To deliver a `.env`, for example, list everything you still want left out. `"exclude": [".*", "INTENT.md", "*.intent.md", "__pycache__", "*.pyc"]` restores the behavior of 0.16.0 and earlier.
 
 ### Remote sources
 
@@ -208,7 +227,7 @@ Starting with **0.14.0**, a library's `files/` folder holds content no harness r
 ],
 ```
 
-Harness profiles refuse `files` items; `generic` copies them to `files/<name>`. Hidden files, `INTENT.md`, and `*.intent.md` stay out through the source's `exclude`. Put each library's files under its own name (`files/acme/`), because two sources writing one path with different content block the destination. To replace one organization item with your own, list its selector in that source's `disabled` (`"disabled": ["files/acme-java"]`) and ship yours from another source. [`examples/organization-library`](../../examples/organization-library) shows a complete organization library: hooks for Claude Code, Copilot CLI, and Codex, an always-on instruction, and context folders.
+Harness profiles refuse `files` items; `generic` copies them to `files/<name>`. Dotfiles inside a folder are copied; [secrets, caches, and authoring notes](#what-is-left-out) are not. Put each library's files under its own name (`files/acme/`), because two sources writing one path with different content block the destination. To replace one organization item with your own, list its selector in that source's `disabled` (`"disabled": ["files/acme-java"]`) and ship yours from another source. [`examples/organization-library`](../../examples/organization-library) shows a complete organization library: hooks for Claude Code, Copilot CLI, and Codex, an always-on instruction, and context folders.
 
 ### Links and junctions
 
@@ -253,7 +272,7 @@ By default a plugin is expanded into skills, agents, prompts, and MCP servers, c
 
 - **Selectors.** `plugins/<plugin>` names the folder, and `plugins/<plugin>/*` matches it too. Other items a copying route selects are delivered as usual; it never expands a plugin.
 - **One form per destination.** If one route copies a plugin to a destination and another would expand it there, only the copy is delivered.
-- **Contents.** The source's `exclude` applies, except that plugin manifests, `.mcp.json`, and `.lsp.json` are always copied. Files a plugin writes into its own folder are not SkillSinc's and stay.
+- **Contents.** Everything except [what is left out](#what-is-left-out) of any item. Plugin manifests, `.mcp.json`, and `.lsp.json` are always copied, whatever `exclude` says. Files a plugin writes into its own folder are not SkillSinc's and stay.
 - **Skipped plugins.** A folder without a plugin manifest, or named like a Windows device (`CON`), is skipped, and so is one whose manifest or server file uses `${secret:NAME}`, because nothing would fill it in.
 - **Name clashes.** A plugin and a skill with the same name block a `claude` destination, because both need `skills/<name>/`.
 - **Relocated components.** A manifest that moves `skills`, `agents`, `commands`, or `mcpServers` cannot be expanded but can be copied. Every other route from that source stays blocked until it excludes `plugins/<plugin>/*`.
@@ -409,7 +428,11 @@ Starting with **0.4.0**, set `sources.<name>.disabled` to suppress individual sk
   "sources": {
     "library": {
       "path": "~/my-agent-library",
-      "disabled": ["skills/old-skill", "instructions/old-rule", "resources/old-resource"]
+      "disabled": [
+        "skills/old-skill",
+        "instructions/old-rule",
+        "resources/old-resource"
+      ]
     }
   }
 }

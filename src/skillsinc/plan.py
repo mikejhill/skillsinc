@@ -9,6 +9,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from skillsinc.config import DestinationConfig
+from skillsinc.models import Withheld
 
 
 class Action(StrEnum):
@@ -64,6 +65,14 @@ class Skip:
 
 
 @dataclass(frozen=True, slots=True)
+class ItemWithheld:
+    """What a delivered item's folder holds that is not delivered with it."""
+
+    item: str
+    files: tuple[Withheld, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class DestinationPlan:
     """Changes, skips, and blocking errors for one destination."""
 
@@ -84,6 +93,8 @@ class DestinationPlan:
     """Folders this destination receives whole, one per copied plugin."""
     requires: tuple[tuple[Path, str], ...] = ()
     """Files, with digests, that must exist before this plan is applied."""
+    withheld: tuple[ItemWithheld, ...] = ()
+    """Files left out of delivered items, one entry per item that has any."""
     retired: bool = False
     """The destination was removed from the configuration; its output is destroyed."""
 
