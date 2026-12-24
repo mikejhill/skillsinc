@@ -95,19 +95,20 @@ Optional. A directory, relative to the file, that makes this a [project configur
 
 ## `sources.<name>`
 
-| Key        | Required | Default                                                                                        | Meaning                                                                  |
-| ---------- | -------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `path`     | one of   | —                                                                                              | Library directory                                                        |
-| `github`   | one of   | —                                                                                              | GitHub repository `owner/repo`; see [remote sources](#remote-sources)    |
-| `git`      | one of   | —                                                                                              | Any Git URL; see [remote sources](#remote-sources)                       |
-| `exclude`  | no       | see [below](#what-is-left-out)                                                                 | File and directory names never read, at any depth; replaces the defaults |
-| `include`  | no       | `["*/*"]`                                                                                      | Resource selectors this source offers; others are left out               |
-| `disabled` | no       | `[]`                                                                                           | Resource selectors suppressed across every route from this source        |
-| `rename`   | no       | `{}`                                                                                           | New item names by exact selector; see below                              |
-| `secrets`  | no       | `true` for `path`, `false` for `github`/`git`                                                  | Let MCP servers use [this machine's secrets](#mcp-server-secrets)        |
-| `layout`   | no       | `skills`, `instructions`, `agents`, `prompts`, `mcp`, `resources`, `hooks`, `files`, `plugins` | Object mapping a kind (or `plugins`) to its subdirectory                 |
-| `format`   | no       | `"library"`                                                                                    | `"apm"` reads the directory as one [APM package](#apm-packages)          |
-| `mcp`      | no       | `true` for `path`, `false` for `github`/`git`                                                  | Format `apm` only: sync the package's MCP servers                        |
+| Key        | Required | Default                                                                                        | Meaning                                                                                          |
+| ---------- | -------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `path`     | one of   | —                                                                                              | Library directory                                                                                |
+| `github`   | one of   | —                                                                                              | GitHub repository `owner/repo`; see [remote sources](#remote-sources)                            |
+| `git`      | one of   | —                                                                                              | Any Git URL; see [remote sources](#remote-sources)                                               |
+| `exclude`  | no       | see [below](#what-is-left-out)                                                                 | File and directory names never read, at any depth; replaces the defaults                         |
+| `allow`    | no       | `[]`                                                                                           | Paths inside items to deliver although they would be [left out](#let-single-files-in-with-allow) |
+| `include`  | no       | `["*/*"]`                                                                                      | Resource selectors this source offers; others are left out                                       |
+| `disabled` | no       | `[]`                                                                                           | Resource selectors suppressed across every route from this source                                |
+| `rename`   | no       | `{}`                                                                                           | New item names by exact selector; see below                                                      |
+| `secrets`  | no       | `true` for `path`, `false` for `github`/`git`                                                  | Let MCP servers use [this machine's secrets](#mcp-server-secrets)                                |
+| `layout`   | no       | `skills`, `instructions`, `agents`, `prompts`, `mcp`, `resources`, `hooks`, `files`, `plugins` | Object mapping a kind (or `plugins`) to its subdirectory                                         |
+| `format`   | no       | `"library"`                                                                                    | `"apm"` reads the directory as one [APM package](#apm-packages)                                  |
+| `mcp`      | no       | `true` for `path`, `false` for `github`/`git`                                                  | Format `apm` only: sync the package's MCP servers                                                |
 
 A missing kind directory means the library has none of that kind. Each `plugins/<plugin>/` directory is expanded into the kinds above ([decision 0005](../decisions/0005-plugins-expand-into-kinds.md)); a plugin manifest that names a different plugin or relocates `skills`, `agents`, `commands`, or `mcpServers` fails the source, as does a missing library directory. A route can also [copy a plugin whole](#copy-whole-plugins). Plugins in Claude Code's layout and in the open [Agent Plugins](https://agent-plugins.org) 1.x format are both read; see [harness profiles](harness-profiles.md#plugins).
 
@@ -126,17 +127,38 @@ Without an `exclude`, SkillSinc asks two separate questions ([decision 0041](../
 - **Is it an item?** Hidden names, `INTENT.md`, `*.intent.md`, `__pycache__`, and `*.pyc` never are, so a skill in `skills/.draft/` is not synced.
 - **Is it delivered with its item?** Everything in a skill, a `files` folder, or a copied plugin is, dotfiles included, except:
 
-| Left out         | Names, at any depth unless noted                                                                                                                                                             |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Likely secrets   | `.env`, `.env.*` (but `.env.example`, `.env.sample`, `.env.template`, and `.env.dist` are delivered), `.envrc`, `.netrc`, `.pypirc`, `.pgpass`, `.git-credentials`, `.aws`, `.gnupg`, `.ssh` |
-| Version control  | `.git`, `.hg`, `.svn`, `.jj`, `.bzr`                                                                                                                                                         |
-| Local state      | `.venv`, `__pycache__`, `.pytest_cache`, `.DS_Store`, and similar environments, caches, and leftovers; [`contents.py`](../../src/skillsinc/contents.py) has the full list                    |
-| Authoring notes  | `INTENT.md` and `*.intent.md` at the top of the item; in a copied plugin, also beside its skills, agents, and commands                                                                       |
-| Repository files | Top-level dotfiles of an [APM package](#apm-packages) that is itself one skill or plugin                                                                                                     |
+| Left out         | Names, at any depth unless noted                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Likely secrets   | `.env`, `.env.*` (but `.env.example`, `.env.sample`, `.env.template`, and `.env.dist` are delivered), `.envrc`, `.netrc`, `.pypirc`, `.pgpass`, `.git-credentials`, `.aws`, `.gnupg`, `.ssh`                                                                                                                                                                                                                 |
+| Version control  | `.git`, `.hg`, `.svn`, `.jj`, `.bzr`                                                                                                                                                                                                                                                                                                                                                                         |
+| Local state      | `.venv`, `.direnv`, `.tox`, `.nox`, `.eggs`, `.cache`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.hypothesis`, `.ipynb_checkpoints`, `.coverage`, `.coverage.*`, `.gradle`, `.terraform`, `.pnpm-store`, `.parcel-cache`, `.turbo`, `.next`, `.nuxt`, `__pycache__`, `*.pyc`, `.DS_Store`, `._*`, `.AppleDouble`, `.Spotlight-V100`, `.Trashes`, `.directory`, `.*.sw[op]`, `.tmp`, `.*.skillsinc-tmp` |
+| Authoring notes  | `INTENT.md` and `*.intent.md` at the top of the item; in a copied plugin, also beside its skills, agents, and commands                                                                                                                                                                                                                                                                                       |
+| Repository files | Top-level dotfiles of an [APM package](#apm-packages) that is itself one skill or plugin                                                                                                                                                                                                                                                                                                                     |
 
 `skillsinc plan --verbose` lists the files left out of each item; likely secrets are named without it too. The list judges names, not contents, so keep tokens out of files such as `.npmrc`.
 
-Setting `exclude` replaces **all** of these defaults with your own names, applied to items and their contents alike. To deliver a `.env`, for example, list everything you still want left out. `"exclude": [".*", "INTENT.md", "*.intent.md", "__pycache__", "*.pyc"]` restores the behavior of 0.16.0 and earlier.
+Setting `exclude` replaces **all** of these defaults with your own names, applied to items and their contents alike. `"exclude": [".*", "INTENT.md", "*.intent.md", "__pycache__", "*.pyc"]` restores the behavior of 0.16.0 and earlier.
+
+#### Let single files in with `allow`
+
+Starting with **0.18.0**, `allow` delivers paths that would be left out, while the defaults (or your `exclude`) keep applying to everything else ([decision 0042](../decisions/0042-allow-paths-inside-items.md)):
+
+```jsonc
+"library": {
+  "path": "~/library",
+  "allow": [
+    "skills/deploy/fixtures/.env", // one file
+    "skills/deploy/examples/.aws", // a folder; what is in it is still judged
+    "plugins/kit/skills/lint/.cache/rules.json", // a file in a folder that stays out
+    "**/.envrc", // every item
+  ],
+},
+```
+
+- A pattern is a path in the library: `skills/`, `files/`, or `plugins/`, the item's folder name (before any `rename`), and the path inside it. The kind is always written this way, whatever `layout` says. Letter case matters.
+- `*` matches within one name and `**` spans folders. Neither matches a leading dot, so `skills/deploy/**` lets in an `INTENT.md` but no `.env` or `.git`: write the dot yourself, as in `skills/deploy/**/.env`.
+- It never turns a hidden name into an item, so `skills/.draft/` stays out.
+- A pattern that lets nothing in prints a warning, because the file moved, the pattern has a typo, or the file is delivered anyway.
 
 ### Remote sources
 

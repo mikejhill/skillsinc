@@ -130,6 +130,8 @@ class SourceConfig:
     """Whether an APM package's MCP servers become items (decision 0030)."""
     copies: bool = False
     """Whether a route copies this source's plugins, so they are read whole too."""
+    allow: tuple[str, ...] = ()
+    """Paths inside items delivered whatever ``exclude`` says (decision 0042)."""
 
     def skips(self, name: str) -> bool:
         """Return True if no item is read from a file or folder called ``name``."""
@@ -470,6 +472,7 @@ class ConfigLoader:
             raise ConfigurationError(msg)
         layout, plugins = self._layout(layout_table)
         exclude = table.strings("exclude") if table.has("exclude") else None
+        allow = self._allowed_paths(name, table)
         include = self._selectors(name, table, "include", ALL_ITEMS)
         if not include:
             msg = (
@@ -498,7 +501,35 @@ class ConfigLoader:
             secrets,
             source_format,
             mcp,
+            allow=allow,
         )
+
+    @staticmethod
+    def _allowed_paths(name: str, table: Table) -> tuple[str, ...]:
+        """Return ``allow``, refusing patterns that could never match.
+
+        Raises:
+            ConfigurationError: If a pattern is not a relative path into an item.
+        """
+        allow = table.strings("allow")
+        kinds = {kind.value for kind in (Kind.SKILL, Kind.FILES, Kind.PLUGIN)}
+        for pattern in allow:
+            parts = pattern.split("/")
+            if (
+                "\\" in pattern
+                or not {"", ".", ".."}.isdisjoint(parts)
+                or not (
+                    parts[0] in {"*", "**"}
+                    or (parts[0] in kinds and len(parts) > len(("kind", "name")))
+                )
+            ):
+                msg = (
+                    f"sources.{name}.allow: {pattern!r} is not a path inside an item;"
+                    " write <kind>/<name>/<path>, such as skills/review/assets/.env,"
+                    f" where <kind> is {', '.join(sorted(kinds))}, or start with **/"
+                )
+                raise ConfigurationError(msg)
+        return allow
 
     @staticmethod
     def _format(name: str, table: Table, *, local: bool) -> tuple[str, bool]:
