@@ -47,7 +47,7 @@ class TestContents:
         assert Contents().withhold(path) is None, f"Expected {path} to be delivered"
 
     @pytest.mark.parametrize(
-        ("path", "secret"),
+        ("path", "sensitive"),
         [
             (".env", True),
             ("scripts/.env.local", True),
@@ -68,11 +68,15 @@ class TestContents:
             ("a.intent.md", False),
         ],
     )
-    def test_withholds_secrets_junk_and_notes(self, path: str, *, secret: bool) -> None:
+    def test_withholds_secrets_junk_and_notes(
+        self, path: str, *, sensitive: bool
+    ) -> None:
         """Names that belong to one machine, or may hold secrets, stay out."""
         found = Contents().withhold(path)
         assert found is not None, f"Expected {path} to be withheld"
-        assert found.secret is secret, f"Expected secret={secret}, got {found!r}"
+        assert found.sensitive is sensitive, (
+            f"Expected sensitive={sensitive}, got {found!r}"
+        )
 
     @pytest.mark.parametrize(
         ("path", "kept_out"),
@@ -192,7 +196,9 @@ class TestDelivery:
             f"Unexpected delivery for {kind}"
         )
         (destination,) = json.loads(text)["destinations"]
-        found = [(entry["path"], entry["secret"]) for entry in destination["withheld"]]
+        found = [
+            (entry["path"], entry["sensitive"]) for entry in destination["withheld"]
+        ]
         assert found == WITHHELD, f"Expected every withheld file, got {found!r}"
 
     def test_text_always_names_likely_secrets(self, sandbox: Sandbox) -> None:

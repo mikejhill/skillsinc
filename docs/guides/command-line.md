@@ -112,7 +112,7 @@ A run lock (`$XDG_STATE_HOME/skillsinc/sync.lock`, or `.config/skillsinc/state/s
         }
       ],
       "withheld": [
-        { "item": "library:skills/review", "path": ".env", "secret": true }
+        { "item": "library:skills/review", "path": ".env", "sensitive": true }
       ],
       "notes": [],
       "applied": 0
@@ -135,7 +135,7 @@ A run lock (`$XDG_STATE_HOME/skillsinc/sync.lock`, or `.config/skillsinc/state/s
 | `destinations[].errors`   | Blocking errors; also apply failures after `sync`                                                                                                                |
 | `destinations[].changes`  | `entry` names the `container/key` changed inside a shared JSON file                                                                                              |
 | `destinations[].skipped`  | Items not delivered; `lossy` marks ones `allow_lossy` would accept                                                                                               |
-| `destinations[].withheld` | Files [left out](configuration.md#what-is-left-out) of delivered items, by path inside the item; `secret` marks likely credentials                               |
+| `destinations[].withheld` | Files [left out](configuration.md#what-is-left-out) of delivered items, by path inside the item; `sensitive` marks likely credentials                            |
 | `destinations[].notes`    | Losses accepted through `allow_lossy`                                                                                                                            |
 | `destinations[].applied`  | Number of changes applied by `sync`                                                                                                                              |
 

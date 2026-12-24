@@ -16,7 +16,7 @@ from skillsinc.models import Withheld
 
 # Every pattern below is compared with a name's lower-case spelling, because
 # Windows and macOS treat ``.ENV`` as ``.env``.
-SECRETS: Final = (
+SENSITIVE: Final = (
     ".env",
     ".env.*",
     ".envrc",
@@ -29,8 +29,13 @@ SECRETS: Final = (
     ".ssh",
 )
 """Names that usually hold credentials; reported even without ``--verbose``."""
-SECRET_TEMPLATES: Final = (".env.example", ".env.sample", ".env.template", ".env.dist")
-"""Names a ``SECRETS`` pattern matches that document settings instead."""
+SETTINGS_TEMPLATES: Final = (
+    ".env.example",
+    ".env.sample",
+    ".env.template",
+    ".env.dist",
+)
+"""Names a ``SENSITIVE`` pattern matches that document settings instead."""
 JUNK: Final = (
     # Version control
     ".git",
@@ -121,8 +126,8 @@ class Contents:
         if self._exclude is not None:
             return Withheld(path) if _matches(name, self._exclude) else None
         folded = name.lower()
-        if _matches(folded, SECRETS) and folded not in SECRET_TEMPLATES:
-            return Withheld(path, secret=True)
+        if _matches(folded, SENSITIVE) and folded not in SETTINGS_TEMPLATES:
+            return Withheld(path, sensitive=True)
         top = item_root(relative.parent)
         if (
             _matches(folded, JUNK)

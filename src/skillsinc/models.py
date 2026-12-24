@@ -74,12 +74,12 @@ class Asset:
 class Withheld:
     """A file or folder inside an item that is not delivered.
 
-    ``path`` is relative to the item; a folder's ends with ``/``. ``secret``
+    ``path`` is relative to the item; a folder's ends with ``/``. ``sensitive``
     marks a name that usually holds credentials.
     """
 
     path: str
-    secret: bool = False
+    sensitive: bool = False
 
 
 @dataclass(frozen=True, slots=True)
