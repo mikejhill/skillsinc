@@ -24,7 +24,7 @@ from skillsinc.apm import (
     package_files,
 )
 from skillsinc.config import SourceConfig, creatable
-from skillsinc.contents import Contents, plugin_folders
+from skillsinc.contents import AllowList, Contents, Exceptions, plugin_folders
 from skillsinc.entries import JsonDocument
 from skillsinc.exceptions import (
     FrontmatterError,
@@ -144,6 +144,7 @@ class SourceReader:
         self._secrets = secrets
         self._warnings: dict[str, str] = {}
         self._notices: dict[str, tuple[str, ...]] = {}
+        self._allowed: dict[str, AllowList] = {}
 
     @property
     def warnings(self) -> dict[str, str]:
@@ -154,6 +155,7 @@ class SourceReader:
     def notices(self) -> dict[str, tuple[str, ...]]:
         """Return advisory messages by source that never fail a run.
 
+        A source's ``allow`` pattern that lets nothing in produces one.
         An APM package's manifest produces them: unresolved dependencies,
         unknown keys, or a version that is not semantic.
         """
@@ -186,6 +188,16 @@ class SourceReader:
         except (OSError, FrontmatterError) as err:
             msg = f"source '{source.name}': {err}"
             raise SourceError(msg) from err
+        unused = tuple(
+            f"allow pattern '{pattern}' lets nothing in: no file that would be"
+            " left out matches it"
+            for pattern in self._allow(source).unused
+        )
+        if unused:
+            self._notices[source.name] = (
+                *self._notices.get(source.name, ()),
+                *unused,
+            )
         items = self._renamed(source, items)
         if source.format == "apm":
             items = self._without_duplicate_skips(items)
@@ -201,6 +213,7 @@ class SourceReader:
         """
         self._warnings.pop(source.name, None)
         self._notices.pop(source.name, None)
+        self._allowed.pop(source.name, None)
         if source.remote is None:
             return source
         if self._remotes is None:
@@ -210,6 +223,10 @@ class SourceReader:
         if checkout.warning is not None:
             self._warnings[source.name] = checkout.warning
         return replace(source, path=checkout.path)
+
+    def _allow(self, source: SourceConfig) -> AllowList:
+        """Return the ``allow`` patterns this read of ``source`` keeps track of."""
+        return self._allowed.setdefault(source.name, AllowList(source.allow))
 
     def _library(self, source: SourceConfig) -> list[Customization]:
         """Read a SkillSinc library: one directory per kind, plus plugins."""
@@ -370,7 +387,13 @@ class SourceReader:
         name = declared if declared is not None and valid_name(declared) else None
         name = name or self._apm_folder(source)
         try:
-            return self._skill(source, source.path, name, APM_FILES)
+            return self._skill(
+                source,
+                source.path,
+                name,
+                APM_FILES,
+                location=f"{Kind.SKILL}/{name}",
+            )
         except (SourceError, FrontmatterError) as err:
             return self._unreadable(source, Kind.SKILL, name, "SKILL.md", err)
 
@@ -529,9 +552,17 @@ class SourceReader:
     # Kinds
 
     def _skills(
-        self, source: SourceConfig, directory: Path, *, bundled: bool = False
+        self,
+        source: SourceConfig,
+        directory: Path,
+        *,
+        bundled: bool = False,
+        location: str = Kind.SKILL.value,
     ) -> list[Customization]:
-        """Read every ``<name>/SKILL.md`` package under ``directory``."""
+        """Read every ``<name>/SKILL.md`` package under ``directory``.
+
+        ``location`` is where ``allow`` patterns find these skills.
+        """
         items: list[Customization] = []
         for package in sorted(directory.iterdir()):
             if source.skips(package.name) or not _probe(package, folder=True):
@@ -540,7 +571,9 @@ class SourceReader:
                 # An APM skill bundle may keep shared folders beside its skills
                 continue
             try:
-                items.append(self._skill(source, package))
+                items.append(
+                    self._skill(source, package, location=f"{location}/{package.name}")
+                )
             except (SourceError, FrontmatterError) as err:
                 items.append(
                     self._unreadable(source, Kind.SKILL, package.name, "SKILL.md", err)
@@ -553,6 +586,8 @@ class SourceReader:
         package: Path,
         name: str | None = None,
         ignored: frozenset[str] = frozenset(),
+        *,
+        location: str,
     ) -> Customization:
         """Read one skill package, correcting a ``name`` that differs from its folder.
 
@@ -563,6 +598,7 @@ class SourceReader:
 
         ``name`` overrides the directory name, and ``ignored`` lists files
         beside ``SKILL.md`` that are not copied (an APM manifest).
+        ``location`` is where ``allow`` patterns find the skill.
 
         Raises:
             SourceError: If the package cannot be used as a skill.
@@ -583,7 +619,11 @@ class SourceReader:
                 f" '{name}', so the copy is named '{name}'",
             )
             document = self._codec.rename(document, name)
-        contents = Contents(source.exclude, shared_root=package == source.path)
+        contents = Contents(
+            source.exclude,
+            exceptions=Exceptions(self._allow(source), location, ignored),
+            shared_root=package == source.path,
+        )
         found, withheld = self._assets(package, contents)
         assets = tuple(asset for asset in found if asset.path not in ignored)
         return Customization(
@@ -788,7 +828,12 @@ class SourceReader:
             try:
                 name = self._name(path.name, path)
                 if folder:
-                    contents = Contents(source.exclude)
+                    contents = Contents(
+                        source.exclude,
+                        exceptions=Exceptions(
+                            self._allow(source), f"{Kind.FILES}/{name}"
+                        ),
+                    )
                     found, withheld = self._assets(path, contents, entry=None)
                     assets = tuple(
                         replace(asset, path=f"{name}/{asset.path}") for asset in found
@@ -853,7 +898,12 @@ class SourceReader:
         plugin at all.
         """
         contents = Contents(
-            source.exclude, notes=plugin_folders, shared_root=root == source.path
+            source.exclude,
+            exceptions=Exceptions(
+                self._allow(source), f"{Kind.PLUGIN}/{plugin}", PLUGIN_ESSENTIAL
+            ),
+            notes=plugin_folders,
+            shared_root=root == source.path,
         )
         found, withheld = self._assets(root, contents, entry=None)
         assets = {asset.path: asset for asset in found}
@@ -967,7 +1017,10 @@ class SourceReader:
             if not _probe(folder, folder=True):
                 continue
             if kind is Kind.SKILL:
-                expanded.extend(self._skills(source, folder, bundled=portable))
+                location = f"{Kind.PLUGIN}/{plugin}/{part}"
+                expanded.extend(
+                    self._skills(source, folder, bundled=portable, location=location)
+                )
             else:
                 expanded.extend(self._documents(source, kind, folder))
                 unsynced.extend(
@@ -1204,24 +1257,34 @@ class SourceReader:
     def _assets(
         self, package: Path, contents: Contents, entry: str | None = "SKILL.md"
     ) -> tuple[list[Asset], tuple[Withheld, ...]]:
-        """Collect a folder's files except ``entry``, and what stays out."""
+        """Collect a folder's files except ``entry``, and what stays out.
+
+        A withheld folder is entered only if ``allow`` names something in it;
+        then what is left out of it is listed, not the folder.
+        """
         assets: list[Asset] = []
         withheld: list[Withheld] = []
+        entered: dict[Path, Withheld] = {}
         for root, directories, files in os.walk(package, onerror=self._walk_error):
             folder = Path(root).relative_to(package)
-            entered: list[str] = []
+            inside = entered.get(folder)
+            followed: list[str] = []
             for name in sorted(directories):
-                kept_out = contents.withhold((folder / name).as_posix())
+                relative = (folder / name).as_posix()
+                kept_out = contents.withhold(relative, inside)
                 if kept_out is None:
-                    entered.append(name)
+                    followed.append(name)
+                elif contents.exceptions.reaches(relative, inside=inside is not None):
+                    followed.append(name)
+                    entered[folder / name] = kept_out
                 else:
                     withheld.append(replace(kept_out, path=f"{kept_out.path}/"))
-            directories[:] = entered
+            directories[:] = followed
             for name in sorted(files):
                 relative = (folder / name).as_posix()
                 if relative == entry:
                     continue
-                kept_out = contents.withhold(relative)
+                kept_out = contents.withhold(relative, inside)
                 if kept_out is None:
                     assets.append(self._asset(Path(root) / name, relative))
                 else:

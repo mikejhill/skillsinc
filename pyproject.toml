@@ -154,4 +154,4 @@ pytest_add_cli_args = ["-p", "no:randomly", "-p", "no:cacheprovider", "-m", "not
 do_not_mutate = ["src/skillsinc/tray/*"]
 mutate_only_covered_lines = true
 # Files tests read beside the code
-also_copy = ["examples/", "scripts/"]
+also_copy = ["examples/", "scripts/", "docs/guides/"]

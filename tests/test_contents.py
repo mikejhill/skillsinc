@@ -3,12 +3,23 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 from tests.conftest import Sandbox
 
-from skillsinc.contents import Contents, plugin_folders
+from skillsinc.contents import (
+    JUNK,
+    NOTES,
+    SENSITIVE,
+    SETTINGS_TEMPLATES,
+    AllowList,
+    Contents,
+    Exceptions,
+    plugin_folders,
+)
+from skillsinc.exceptions import ConfigurationError
 
 SKILL = "---\nname: {name}\ndescription: D\n---\nBody.\n"
 
@@ -272,3 +283,226 @@ class TestDelivery:
         assert not found & {".gitignore", ".github/workflows/ci.yml"}, (
             f"Expected no repository settings, got {found!r}"
         )
+
+
+class TestAllowList:
+    """``allow`` patterns, matched against paths in the library (decision 0042)."""
+
+    @pytest.mark.parametrize(
+        ("pattern", "path", "allowed"),
+        [
+            ("skills/a/x/.env", "x/.env", True),
+            ("skills/a/x/.env", ".env", False),
+            ("skills/b/x/.env", "x/.env", False),
+            ("skills/*/x/.env", "x/.env", True),
+            ("skills/a/*/.env", "x/y/.env", False),
+            ("skills/a/**/.env", "x/y/.env", True),
+            ("skills/a/**/.env", ".env", True),
+            ("**/.env", "x/.env", True),
+            ("skills/a/.e*", ".env", True),
+            # A leading dot must be written out
+            ("skills/a/**", ".env", False),
+            ("skills/a/*", ".env", False),
+            ("skills/a/?env", ".env", False),
+            ("skills/a/[.]env", ".env", False),
+            ("skills/a/**/.env", ".cache/.env", False),
+            ("skills/a/*", "INTENT.md", True),
+            ("skills/a/.ENV", ".env", False),
+        ],
+    )
+    def test_matches_paths(self, pattern: str, path: str, *, allowed: bool) -> None:
+        """Wildcards stay inside folders and never match a leading dot."""
+        contents = Contents(exceptions=Exceptions(AllowList([pattern]), "skills/a"))
+        found = contents.withhold(path)
+        assert (found is None) is allowed, f"{pattern} on {path}: {found!r}"
+
+    @pytest.mark.parametrize(
+        ("pattern", "reached"),
+        [
+            ("skills/a/.cache/x.json", True),
+            ("skills/a/.cache/**/x.json", True),
+            ("skills/a/.cache", False),
+            ("skills/a/**/x.json", False),
+            ("skills/a/*/x.json", False),
+            ("skills/a/.git/x.json", False),
+        ],
+    )
+    def test_reaches_only_folders_it_names(
+        self, pattern: str, *, reached: bool
+    ) -> None:
+        """A withheld folder is entered only for a pattern that spells it out."""
+        contents = Contents(exceptions=Exceptions(AllowList([pattern]), "skills/a"))
+        assert contents.exceptions.reaches(".cache", inside=False) is reached, (
+            f"Unexpected for {pattern}"
+        )
+
+    def test_spans_folders_only_inside_a_named_folder(self) -> None:
+        """``**`` continues below a withheld folder, but never enters one."""
+        contents = Contents(
+            exceptions=Exceptions(AllowList(["skills/a/.cache/**/x.json"]), "skills/a")
+        )
+        assert contents.exceptions.reaches(".cache/v1", inside=True), (
+            "Expected v1 entered"
+        )
+        assert not contents.exceptions.reaches(".cache/.git", inside=True), (
+            "Expected no .git"
+        )
+
+    def test_a_file_already_delivered_does_not_use_a_pattern(self) -> None:
+        """Only a pattern that changed something counts as used."""
+        allow = AllowList(["skills/a/a.txt", "skills/a/.env"])
+        contents = Contents(exceptions=Exceptions(allow, "skills/a"))
+        for path in ("a.txt", ".env"):
+            assert contents.withhold(path) is None, f"Expected {path} delivered"
+        assert allow.unused == ("skills/a/a.txt",), f"Got {allow.unused!r}"
+
+
+class TestAllowDelivery:
+    """``allow`` from the configuration file to the destination."""
+
+    @pytest.mark.parametrize("kind", list(ITEMS))
+    def test_lets_named_paths_in_and_keeps_every_other_default(
+        self, sandbox: Sandbox, kind: str
+    ) -> None:
+        """One rule for skills, ``files`` folders, and copied plugins."""
+        folder = ITEMS[kind][0]
+        _write(
+            sandbox.library / folder,
+            {
+                ".cache/keep.json": "{}",
+                ".cache/drop.json": "{}",
+                ".cache/deep/drop.json": "{}",
+                ".aws/config": "x",
+                ".aws/.env": "x",
+                "sub/.env": "x",
+            },
+        )
+        allow = [f"{folder}/{path}" for path in (".env", ".cache/keep.json", ".aws")]
+        placed, entry = TestDelivery.configure(sandbox, kind, allow=allow)
+
+        status, text = sandbox.run("sync", "--json")
+
+        assert status == 0, f"Expected a clean sync, got {text}"
+        assert TestDelivery.tree(sandbox.root / placed) == (
+            DELIVERED | entry | {".env", ".cache/keep.json", ".aws/config"}
+        ), f"Unexpected delivery for {kind}"
+        report = json.loads(text)
+        assert report["warnings"] == [], f"Got {report['warnings']!r}"
+        found = [
+            (file["path"], file["sensitive"])
+            for file in report["destinations"][0]["withheld"]
+        ]
+        assert found == [
+            (".aws/.env", True),
+            (".cache/deep/", False),
+            (".cache/drop.json", False),
+            (".venv/", False),
+            ("INTENT.md", False),
+            ("sub/.env", True),
+        ], f"Expected the rest listed, got {found!r}"
+
+    def test_spans_subfolders_of_a_withheld_folder(self, sandbox: Sandbox) -> None:
+        """``**`` finds a file at any depth below the folder the pattern names."""
+        _write(
+            sandbox.library / "skills/demo/.cache",
+            {"x.json": "", "v1/x.json": "", "v1/a/x.json": "", "v1/drop": ""},
+        )
+        placed, _ = TestDelivery.configure(
+            sandbox, "skills", allow=["skills/demo/.cache/**/x.json"]
+        )
+
+        status, text = sandbox.run("sync")
+
+        assert status == 0, f"Expected a clean sync, got {text}"
+        found = TestDelivery.tree(sandbox.root / placed / ".cache")
+        assert found == {"x.json", "v1/x.json", "v1/a/x.json"}, f"Got {found!r}"
+
+    def test_warns_when_a_plugin_file_is_copied_anyway(self, sandbox: Sandbox) -> None:
+        """A manifest arrives whatever ``exclude`` says, so allowing it does nothing."""
+        manifest = ".claude-plugin/plugin.json"
+        placed, _ = TestDelivery.configure(
+            sandbox, "plugins", exclude=[".*"], allow=[f"plugins/demo/{manifest}"]
+        )
+
+        status, text = sandbox.run("sync")
+
+        assert status == 0, f"Expected a clean sync, got {text}"
+        assert (sandbox.root / placed / manifest).is_file(), "Expected the manifest"
+        assert "lets nothing in" in text, f"Expected a warning, got {text}"
+
+    def test_wins_over_a_custom_exclude(self, sandbox: Sandbox) -> None:
+        """The user's own ``exclude`` has exceptions too."""
+        placed, entry = TestDelivery.configure(
+            sandbox,
+            "skills",
+            exclude=[".*", "INTENT.md"],
+            allow=["**/.gitignore"],
+        )
+
+        status, text = sandbox.run("sync")
+
+        assert status == 0, f"Expected a clean sync, got {text}"
+        assert TestDelivery.tree(sandbox.root / placed) == (
+            entry | {"assets/.gitignore"}
+        ), "Expected the one exception"
+
+    def test_reaches_the_skills_of_an_expanded_plugin(self, sandbox: Sandbox) -> None:
+        """A plugin's skill is named by its path in the library."""
+        _write(
+            sandbox.library / "plugins/kit/skills/lint",
+            {"SKILL.md": SKILL.format(name="lint"), ".env": "x"},
+        )
+        TestDelivery.configure(
+            sandbox, "skills", allow=["plugins/kit/skills/lint/.env"]
+        )
+        config = json.loads(sandbox.config_path.read_text("utf-8"))
+        config["routes"][0].update(plugins="expand", include=["skills/lint"])
+        sandbox.config_path.write_text(json.dumps(config), encoding="utf-8")
+
+        status, text = sandbox.run("sync")
+
+        assert status == 0, f"Expected a clean sync, got {text}"
+        assert (sandbox.root / "skills/lint/.env").is_file(), f"Expected .env: {text}"
+
+    def test_warns_about_a_pattern_that_lets_nothing_in(self, sandbox: Sandbox) -> None:
+        """A typo is reported and does not fail the run."""
+        TestDelivery.configure(sandbox, "skills", allow=["skills/demo/typo/.env"])
+
+        status, text = sandbox.run("plan")
+
+        assert status == 0, f"Expected no failure, got {text}"
+        assert (
+            "warning: source 'l': allow pattern 'skills/demo/typo/.env' lets nothing in"
+        ) in text, f"Expected a warning, got {text}"
+
+    @pytest.mark.parametrize(
+        "pattern",
+        [
+            ".env",
+            "*",
+            "*/.env",
+            "skills/demo",
+            "agents/a/.env",
+            "/skills/demo/.env",
+            "skills/demo/../.env",
+            "skills\\demo\\.env",
+            "skills/demo/.aws/",
+        ],
+    )
+    def test_refuses_patterns_that_cannot_match(
+        self, sandbox: Sandbox, pattern: str
+    ) -> None:
+        """A bare name or malformed path is a configuration error."""
+        TestDelivery.configure(sandbox, "skills", allow=[pattern])
+
+        with pytest.raises(ConfigurationError, match="is not a path inside an item"):
+            sandbox.load()
+
+
+def test_the_guide_lists_every_default() -> None:
+    """The guide is the reference, so it may not fall behind the code."""
+    guide = Path(__file__).parents[1] / "docs/guides/configuration.md"
+    section = guide.read_text("utf-8").split("### What is left out")[1].split("####")[0]
+    listed = set(re.findall(r"`([^`\n]+)`", section.lower().replace(r"\*", "*")))
+    patterns = {*SENSITIVE, *SETTINGS_TEMPLATES, *JUNK, *map(str.lower, NOTES)}
+    assert patterns <= listed, f"Missing from the guide: {patterns - listed}"

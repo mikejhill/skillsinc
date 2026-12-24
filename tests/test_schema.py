@@ -108,6 +108,31 @@ class TestBundledSchema:
             {"version": 1, "profiles": {"p": {"colour": "red"}}},
             {"version": 1, "sources": {"a": {"path": "x", "format": "npm"}}},
             {"version": 1, "sources": {"a": {"path": "x", "mcp": True}}},
+            {"version": 1, "sources": {"a": {"path": "x", "allow": [".env"]}}},
+            {"version": 1, "sources": {"a": {"path": "x", "allow": ["*"]}}},
+            {"version": 1, "sources": {"a": {"path": "x", "allow": ["*/.env"]}}},
+            {"version": 1, "sources": {"a": {"path": "x", "allow": ["skills/a"]}}},
+            {"version": 1, "sources": {"a": {"path": "x", "allow": ["agents/a/.env"]}}},
+            {
+                "version": 1,
+                "sources": {"a": {"path": "x", "allow": ["/skills/a/.env"]}},
+            },
+            {
+                "version": 1,
+                "sources": {"a": {"path": "x", "allow": ["skills/a/../.env"]}},
+            },
+            {
+                "version": 1,
+                "sources": {"a": {"path": "x", "allow": ["skills/a//.env"]}},
+            },
+            {
+                "version": 1,
+                "sources": {"a": {"path": "x", "allow": ["skills\\a\\.env"]}},
+            },
+            {
+                "version": 1,
+                "sources": {"a": {"path": "x", "allow": ["skills/a/.aws/"]}},
+            },
             {
                 "version": 1,
                 "sources": {"a": {"path": "x", "format": "library", "mcp": True}},
@@ -144,6 +169,23 @@ class TestBundledSchema:
             {"version": 1, "sources": {"a": {"git": "https://h/r.git", "ref": "v1"}}},
             {"version": 1, "sources": {"a": {"github": "o/r", "refresh": "0:15"}}},
             {"version": 1, "sources": {"a": {"path": "x", "format": "library"}}},
+            {
+                "version": 1,
+                "sources": {
+                    "a": {
+                        "path": "x",
+                        "allow": [
+                            "skills/a/.env",
+                            "**/.env",
+                            "*/a/.env",
+                            "*/**/.env",
+                            "files/**",
+                            "plugins/a/..b/...",
+                            "**",
+                        ],
+                    }
+                },
+            },
             {
                 "version": 1,
                 "sources": {"a": {"github": "o/r", "format": "apm", "mcp": True}},
