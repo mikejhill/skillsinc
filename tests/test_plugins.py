@@ -115,6 +115,28 @@ class TestReadingFolders:
             f"Expected no refusal or loss for a copied plugin, got {item!r}"
         )
 
+    def test_restored_files_are_not_reported_as_withheld(self, tmp_path: Path) -> None:
+        """A hidden folder that is partly copied reports only its other files."""
+        write(
+            tmp_path,
+            {
+                CLAUDE: '{"name": "kit"}',
+                ".mcp.json": "{}",
+                ".github/plugin/plugin.json": '{"name": "kit"}',
+                ".github/workflows/ci.yml": "ci",
+                ".vscode/settings.json": "{}",
+                ".top": "x",
+            },
+        )
+
+        item = self.folder(replace(Builder.source(tmp_path), exclude=(".*",)))
+
+        assert [file.path for file in item.withheld] == [
+            ".github/workflows/ci.yml",
+            ".top",
+            ".vscode/",
+        ], f"Expected only what was left out, got {item.withheld!r}"
+
     @pytest.mark.parametrize(
         "manifest",
         [

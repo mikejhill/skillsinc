@@ -875,8 +875,39 @@ class SourceReader:
             ),
             plugin=plugin,
             refusal=self._folder_refusal(source, plugin, assets),
-            withheld=tuple(item for item in withheld if item.path not in assets),
+            withheld=self._still_withheld(root, contents, withheld, assets),
         )
+
+    def _still_withheld(
+        self,
+        root: Path,
+        contents: Contents,
+        withheld: tuple[Withheld, ...],
+        assets: Mapping[str, Asset],
+    ) -> tuple[Withheld, ...]:
+        """Drop what was copied after all; list a partly copied folder's other files.
+
+        Paths are compared ignoring letter case, as a restored file may be
+        spelled differently on disk.
+        """
+        copied = {path.casefold() for path in assets}
+        remaining: list[Withheld] = []
+        for item in withheld:
+            folder = item.path.casefold()
+            if not item.path.endswith("/"):
+                if folder not in copied:
+                    remaining.append(item)
+                continue
+            if not any(path.startswith(folder) for path in copied):
+                remaining.append(item)
+                continue
+            for parent, _, files in os.walk(root / item.path, onerror=self._walk_error):
+                for name in files:
+                    path = (Path(parent) / name).relative_to(root).as_posix()
+                    if path.casefold() not in copied:
+                        found = contents.withhold(path)
+                        remaining.append(found or replace(item, path=path))
+        return tuple(sorted(remaining, key=lambda item: item.path))
 
     def _folder_refusal(
         self, source: SourceConfig, plugin: str, assets: Mapping[str, Asset]
