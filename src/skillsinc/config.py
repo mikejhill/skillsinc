@@ -518,10 +518,8 @@ class ConfigLoader:
             if (
                 "\\" in pattern
                 or not {"", ".", ".."}.isdisjoint(parts)
-                or not (
-                    parts[0] in {"*", "**"}
-                    or (parts[0] in kinds and len(parts) > len(("kind", "name")))
-                )
+                or parts[0] not in {"*", "**", *kinds}
+                or ("**" not in parts and len(parts) <= len(("kind", "name")))
             ):
                 msg = (
                     f"sources.{name}.allow: {pattern!r} is not a path inside an item;"

@@ -24,7 +24,7 @@ from skillsinc.apm import (
     package_files,
 )
 from skillsinc.config import SourceConfig, creatable
-from skillsinc.contents import AllowList, Contents, plugin_folders
+from skillsinc.contents import AllowList, Contents, Exceptions, plugin_folders
 from skillsinc.entries import JsonDocument
 from skillsinc.exceptions import (
     FrontmatterError,
@@ -621,8 +621,7 @@ class SourceReader:
             document = self._codec.rename(document, name)
         contents = Contents(
             source.exclude,
-            location=location,
-            allow=self._allow(source),
+            exceptions=Exceptions(self._allow(source), location, ignored),
             shared_root=package == source.path,
         )
         found, withheld = self._assets(package, contents)
@@ -831,8 +830,9 @@ class SourceReader:
                 if folder:
                     contents = Contents(
                         source.exclude,
-                        location=f"{Kind.FILES}/{name}",
-                        allow=self._allow(source),
+                        exceptions=Exceptions(
+                            self._allow(source), f"{Kind.FILES}/{name}"
+                        ),
                     )
                     found, withheld = self._assets(path, contents, entry=None)
                     assets = tuple(
@@ -899,8 +899,9 @@ class SourceReader:
         """
         contents = Contents(
             source.exclude,
-            location=f"{Kind.PLUGIN}/{plugin}",
-            allow=self._allow(source),
+            exceptions=Exceptions(
+                self._allow(source), f"{Kind.PLUGIN}/{plugin}", PLUGIN_ESSENTIAL
+            ),
             notes=plugin_folders,
             shared_root=root == source.path,
         )
@@ -1273,7 +1274,7 @@ class SourceReader:
                 kept_out = contents.withhold(relative, inside)
                 if kept_out is None:
                     followed.append(name)
-                elif contents.reaches(relative):
+                elif contents.exceptions.reaches(relative, inside=inside is not None):
                     followed.append(name)
                     entered[folder / name] = kept_out
                 else:

@@ -8,8 +8,8 @@ source's ``allow`` lets single paths through again (decision 0042).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
-from dataclasses import replace
+from collections.abc import Callable, Container, Iterable
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 from typing import Final
@@ -130,14 +130,44 @@ class AllowList:
         self._used |= found
         return bool(found)
 
-    def reaches(self, folder: PurePosixPath) -> bool:
-        """Return True if a pattern names ``folder`` on the way to something inside."""
+    def reaches(self, folder: PurePosixPath, *, inside: bool = False) -> bool:
+        """Return True if a pattern names ``folder`` on the way to something inside.
+
+        ``**`` alone does not name a withheld folder, but spans the folders
+        ``inside`` one that a pattern named.
+        """
         return any(
-            pattern[length - 1] != "**"
+            (inside or pattern[length - 1] != "**")
             and _matches_path(pattern[:length], folder.parts)
             for pattern in self._patterns.values()
             for length in range(1, len(pattern))
         )
+
+
+@dataclass(frozen=True, slots=True)
+class Exceptions:
+    """The ``allow`` patterns as one item sees them.
+
+    ``location`` is the item's ``<kind>/<name>``. ``settled`` paths are copied
+    or dropped by the reader whatever a pattern says, so they never use one.
+    """
+
+    allow: AllowList = field(default_factory=AllowList)
+    location: str = ""
+    settled: Container[str] = ()
+
+    def permits(self, path: str) -> bool:
+        """Return True if a pattern lets ``path``, relative to the item, in."""
+        return path not in self.settled and self.allow.permits(
+            PurePosixPath(self.location, path)
+        )
+
+    def reaches(self, folder: str, *, inside: bool) -> bool:
+        """Return True if a pattern names something inside the withheld ``folder``.
+
+        ``inside`` says that ``folder`` is itself in a withheld folder.
+        """
+        return self.allow.reaches(PurePosixPath(self.location, folder), inside=inside)
 
 
 class Contents:
@@ -147,22 +177,19 @@ class Contents:
         self,
         exclude: tuple[str, ...] | None = None,
         *,
-        location: str = "",
-        allow: AllowList | None = None,
+        exceptions: Exceptions | None = None,
         notes: NoteFolder = item_root,
         shared_root: bool = False,
     ) -> None:
         """Use the user's ``exclude`` at every depth, or the defaults if None.
 
-        ``allow`` overrides either one for paths below ``location``, the
-        item's ``<kind>/<name>``.
+        ``exceptions`` override either one.
 
         With ``shared_root`` the item is a whole package or repository, whose
         top-level dotfiles configure that repository and not the item.
         """
         self._exclude = exclude
-        self._location = PurePosixPath(location)
-        self._allow = allow or AllowList()
+        self.exceptions = exceptions or Exceptions()
         self._notes = notes
         self._shared_root = shared_root
 
@@ -170,18 +197,14 @@ class Contents:
         """Return why ``path``, relative to the item, stays out, or None.
 
         ``inside`` is the withheld folder ``path`` is in, entered only because
-        ``reaches`` said that something in it may be allowed.
+        ``exceptions`` name something in it.
         """
         found = self._judge(path)
         if found is None and inside is not None:
             found = replace(inside, path=path)
-        if found is None or self._allow.permits(self._location / path):
+        if found is None or self.exceptions.permits(path):
             return None
         return found
-
-    def reaches(self, folder: str) -> bool:
-        """Return True if ``allow`` names something inside the withheld ``folder``."""
-        return self._allow.reaches(self._location / folder)
 
     def _judge(self, path: str) -> Withheld | None:
         """Return why ``path`` stays out when nothing allows it, or None."""

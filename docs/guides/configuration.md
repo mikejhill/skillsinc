@@ -156,7 +156,7 @@ Starting with **0.18.0**, `allow` delivers paths that would be left out, while t
 ```
 
 - A pattern is a path in the library: `skills/`, `files/`, or `plugins/`, the item's folder name (before any `rename`), and the path inside it. The kind is always written this way, whatever `layout` says. Letter case matters.
-- `*` matches within one name and `**` spans folders. Neither matches a leading dot, so `skills/deploy/**` lets in an `INTENT.md` but no `.env` or `.git`: write the dot yourself, as in `skills/deploy/**/.env`.
+- `*` matches within one name and `**` spans folders. Neither matches a leading dot, so `skills/deploy/**` lets in an `INTENT.md` but no `.env` or `.git`: write the dot yourself, as in `skills/deploy/**/.env`. Nor does `**` enter a folder that stays out, unless the pattern names that folder first, as in `skills/deploy/.cache/**/rules.json`.
 - It never turns a hidden name into an item, so `skills/.draft/` stays out.
 - A pattern that lets nothing in prints a warning, because the file moved, the pattern has a typo, or the file is delivered anyway.
 

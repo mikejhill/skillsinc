@@ -178,7 +178,11 @@
           "description": "File and directory names never read, at any depth. Replaces the built-in defaults, which keep secrets, caches, and authoring notes out."
         },
         "allow": {
-          "$ref": "#/$defs/texts",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?!.*\\\\)(?!(?:.*/)?\\.{0,2}(?:/|$))(?:\\*\\*(?:/.*)?|(?:\\*|files|plugins|skills)/(?:\\*\\*|[^/]+/.+))$"
+          },
           "description": "Paths inside items to deliver even though the defaults or exclude leave them out, as <kind>/<name>/<path>, such as skills/review/fixtures/.env. * stays within one name, ** spans folders, and neither matches a leading dot."
         },
         "include": {

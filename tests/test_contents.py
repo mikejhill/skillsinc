@@ -16,6 +16,7 @@ from skillsinc.contents import (
     SETTINGS_TEMPLATES,
     AllowList,
     Contents,
+    Exceptions,
     plugin_folders,
 )
 from skillsinc.exceptions import ConfigurationError
@@ -311,7 +312,7 @@ class TestAllowList:
     )
     def test_matches_paths(self, pattern: str, path: str, *, allowed: bool) -> None:
         """Wildcards stay inside folders and never match a leading dot."""
-        contents = Contents(location="skills/a", allow=AllowList([pattern]))
+        contents = Contents(exceptions=Exceptions(AllowList([pattern]), "skills/a"))
         found = contents.withhold(path)
         assert (found is None) is allowed, f"{pattern} on {path}: {found!r}"
 
@@ -330,13 +331,27 @@ class TestAllowList:
         self, pattern: str, *, reached: bool
     ) -> None:
         """A withheld folder is entered only for a pattern that spells it out."""
-        contents = Contents(location="skills/a", allow=AllowList([pattern]))
-        assert contents.reaches(".cache") is reached, f"Unexpected for {pattern}"
+        contents = Contents(exceptions=Exceptions(AllowList([pattern]), "skills/a"))
+        assert contents.exceptions.reaches(".cache", inside=False) is reached, (
+            f"Unexpected for {pattern}"
+        )
+
+    def test_spans_folders_only_inside_a_named_folder(self) -> None:
+        """``**`` continues below a withheld folder, but never enters one."""
+        contents = Contents(
+            exceptions=Exceptions(AllowList(["skills/a/.cache/**/x.json"]), "skills/a")
+        )
+        assert contents.exceptions.reaches(".cache/v1", inside=True), (
+            "Expected v1 entered"
+        )
+        assert not contents.exceptions.reaches(".cache/.git", inside=True), (
+            "Expected no .git"
+        )
 
     def test_a_file_already_delivered_does_not_use_a_pattern(self) -> None:
         """Only a pattern that changed something counts as used."""
         allow = AllowList(["skills/a/a.txt", "skills/a/.env"])
-        contents = Contents(location="skills/a", allow=allow)
+        contents = Contents(exceptions=Exceptions(allow, "skills/a"))
         for path in ("a.txt", ".env"):
             assert contents.withhold(path) is None, f"Expected {path} delivered"
         assert allow.unused == ("skills/a/a.txt",), f"Got {allow.unused!r}"
@@ -385,6 +400,35 @@ class TestAllowDelivery:
             ("INTENT.md", False),
             ("sub/.env", True),
         ], f"Expected the rest listed, got {found!r}"
+
+    def test_spans_subfolders_of_a_withheld_folder(self, sandbox: Sandbox) -> None:
+        """``**`` finds a file at any depth below the folder the pattern names."""
+        _write(
+            sandbox.library / "skills/demo/.cache",
+            {"x.json": "", "v1/x.json": "", "v1/a/x.json": "", "v1/drop": ""},
+        )
+        placed, _ = TestDelivery.configure(
+            sandbox, "skills", allow=["skills/demo/.cache/**/x.json"]
+        )
+
+        status, text = sandbox.run("sync")
+
+        assert status == 0, f"Expected a clean sync, got {text}"
+        found = TestDelivery.tree(sandbox.root / placed / ".cache")
+        assert found == {"x.json", "v1/x.json", "v1/a/x.json"}, f"Got {found!r}"
+
+    def test_warns_when_a_plugin_file_is_copied_anyway(self, sandbox: Sandbox) -> None:
+        """A manifest arrives whatever ``exclude`` says, so allowing it does nothing."""
+        manifest = ".claude-plugin/plugin.json"
+        placed, _ = TestDelivery.configure(
+            sandbox, "plugins", exclude=[".*"], allow=[f"plugins/demo/{manifest}"]
+        )
+
+        status, text = sandbox.run("sync")
+
+        assert status == 0, f"Expected a clean sync, got {text}"
+        assert (sandbox.root / placed / manifest).is_file(), "Expected the manifest"
+        assert "lets nothing in" in text, f"Expected a warning, got {text}"
 
     def test_wins_over_a_custom_exclude(self, sandbox: Sandbox) -> None:
         """The user's own ``exclude`` has exceptions too."""
@@ -435,6 +479,8 @@ class TestAllowDelivery:
         "pattern",
         [
             ".env",
+            "*",
+            "*/.env",
             "skills/demo",
             "agents/a/.env",
             "/skills/demo/.env",
