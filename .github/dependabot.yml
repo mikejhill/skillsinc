@@ -2,26 +2,31 @@ version: 2
 updates:
   - package-ecosystem: uv
     directory: /
-    cooldown:
-      default-days: 7
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
     commit-message:
       prefix: build
+      prefix-development: chore
+    # Major updates get their own PRs, so that one does not hold up the others.
     groups:
-      dev-dependencies:
+      runtime:
+        dependency-type: production
+        update-types: [minor, patch]
+      dev-tools:
         dependency-type: development
-        patterns: ["*"]
-  - package-ecosystem: github-actions
-    directory: /
+        update-types: [minor, patch]
     cooldown:
       default-days: 7
+
+  - package-ecosystem: github-actions
+    directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
     commit-message:
       prefix: ci
     groups:
-      codeql:
-        patterns: ["github/codeql-action/*"]
+      actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    cooldown:
+      default-days: 7
