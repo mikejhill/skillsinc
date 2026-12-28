@@ -32,8 +32,18 @@ jobs:
       - run: uvx pip-audit@2.10.1 --strict -r requirements-audit.txt --no-deps --disable-pip
 
   codeql:
+    name: codeql (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Keeps its original category, so existing alerts stay tracked.
+          - language: python
+            category: .github/workflows/security.yml:codeql
+          - language: actions
+            category: /language:actions
     permissions:
       contents: read
       security-events: write
@@ -43,10 +53,12 @@ jobs:
           persist-credentials: false
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
-          languages: python
+          languages: ${{ matrix.language }}
           build-mode: none
           queries: security-and-quality
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: ${{ matrix.category }}
 
   security-pass:
     name: Security
