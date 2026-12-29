@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # edited: a pull request moved to another base branch gets compared again
+    types: [opened, synchronize, reopened, edited]
   merge_group:
   schedule:
     - cron: "23 6 * * 1"
