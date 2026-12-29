@@ -17,6 +17,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Dependency review and the zizmor workflow scan, shared by the owner's
+  # repositories. Reports as `security / pass`.
+  security:
+    uses: mikejhill/workflows/.github/workflows/security.yml@e7b748367f8a54543ae6fb5d7983ee9bbbfe79e6 # v1.1.0
+    permissions:
+      contents: read
+    with:
+      # The scan is clean at every severity, so keep it that way.
+      workflow-severity: informational
+
   dependency-audit:
     runs-on: ubuntu-latest
     timeout-minutes: 10
