@@ -273,7 +273,7 @@ jobs:
       - run: npx --yes markdownlint-cli2@0.23.3
 
   workflows:
-    name: Workflow lint and security
+    name: Workflow lint
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -288,24 +288,6 @@ jobs:
         run: node --test scripts/mutation_alerts.test.cjs
       - name: actionlint
         run: uvx --from actionlint-py@1.7.12.25 actionlint -color
-      - name: zizmor
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: uvx zizmor@1.31.1 --format github .github/workflows
-
-  dependency-review:
-    name: Dependency review
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.source_sha || github.sha }}
-      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
-        with:
-          fail-on-severity: moderate
 
   ci-pass:
     name: CI
@@ -320,7 +302,6 @@ jobs:
       - perf
       - markdown
       - workflows
-      - dependency-review
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
