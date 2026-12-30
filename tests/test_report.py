@@ -138,6 +138,119 @@ class TestReporter:
             f"Expected collapsed destination and source errors, got {result!r}"
         )
 
+    @staticmethod
+    def change_lines(
+        tmp_path: Path, *changes: Change, verbose: bool = False
+    ) -> list[str]:
+        """Return the lines a plan of ``changes`` prints below its destination."""
+        plan = DestinationPlan(
+            DestinationConfig("target", "generic", tmp_path), changes=changes
+        )
+        text = Reporter(verbose=verbose).plan_text(Plan((plan,), {}), applied=True)
+        _, _, body = text.partition(f"-> {tmp_path}\n")
+        return body.partition("\n\n")[0].splitlines()
+
+    def test_mixed_actions_in_one_skill_share_a_line(self, tmp_path: Path) -> None:
+        """Interleaved creates, updates, and later deletes never repeat a skill."""
+        lines = self.change_lines(
+            tmp_path,
+            Change(Action.UPDATE, "skills/one/SKILL.md", "old"),
+            Change(Action.CREATE, "skills/one/a.md", None),
+            Change(Action.UPDATE, "skills/one/b.md", "old"),
+            Change(Action.CREATE, "skills/two/SKILL.md", None),
+            Change(Action.DELETE, "skills/one/c.md", "old"),
+        )
+
+        assert lines == [
+            "  ~ update skills/one/ (4 files: 1 create, 2 update, 1 delete)",
+            "  + create skills/two/ (1 file)",
+        ], f"Expected one line per skill, got {lines!r}"
+
+    def test_verbose_lists_every_file_of_a_mixed_skill(self, tmp_path: Path) -> None:
+        """Verbose output keeps each file with its own action."""
+        lines = self.change_lines(
+            tmp_path,
+            Change(Action.UPDATE, "skills/one/SKILL.md", "old"),
+            Change(Action.CREATE, "skills/one/a.md", None),
+            verbose=True,
+        )
+
+        assert lines == [
+            "  ~ update skills/one/SKILL.md",
+            "  + create skills/one/a.md",
+        ], f"Expected one line per file, got {lines!r}"
+
+    def test_note_on_some_files_is_kept_below_the_skill(self, tmp_path: Path) -> None:
+        """Collapsing never hides that some files overwrite local edits."""
+        note = "overwrites local edits"
+        lines = self.change_lines(
+            tmp_path,
+            Change(Action.UPDATE, "skills/one/SKILL.md", "old", note=note),
+            Change(Action.UPDATE, "skills/one/a.md", "old"),
+        )
+
+        assert lines == [
+            "  ~ update skills/one/ (2 files)",
+            "      overwrites local edits (1 file)",
+        ], f"Expected the note below the skill, got {lines!r}"
+
+    def test_note_on_every_file_stays_on_the_line(self, tmp_path: Path) -> None:
+        """A note that all files share needs no line of its own."""
+        note = "overwrites local edits"
+        lines = self.change_lines(
+            tmp_path,
+            Change(Action.UPDATE, "skills/one/SKILL.md", "old", note=note),
+            Change(Action.UPDATE, "skills/one/a.md", "old", note=note),
+        )
+
+        assert lines == [
+            "  ~ update skills/one/ (2 files)  (overwrites local edits)"
+        ], f"Expected the shared note inline, got {lines!r}"
+
+    @pytest.mark.parametrize(
+        ("actions", "label"),
+        [
+            ((Action.UPDATE, Action.ADOPT), "! adopt "),
+            ((Action.DELETE, Action.FORGET), "- delete"),
+            ((Action.TRACK, Action.FORGET), "= track "),
+            ((Action.DELETE, Action.TRACK), "~ update"),
+        ],
+    )
+    def test_mixed_skill_label_describes_the_whole_skill(
+        self, tmp_path: Path, actions: tuple[Action, Action], label: str
+    ) -> None:
+        """Takeovers stand out, and removals do not read as updates."""
+        lines = self.change_lines(
+            tmp_path,
+            *(
+                Change(action, f"skills/one/{index}.md", "old")
+                for index, action in enumerate(actions)
+            ),
+        )
+
+        assert len(lines) == 1, f"Expected one line, got {lines!r}"
+        assert lines[0].startswith(f"  {label} skills/one/ (2 files: "), (
+            f"Expected label {label!r}, got {lines!r}"
+        )
+
+    def test_interleaved_errors_in_one_skill_are_merged(self, tmp_path: Path) -> None:
+        """The same error is not repeated when another one falls in between."""
+        plan = DestinationPlan(
+            DestinationConfig("target", "generic", tmp_path),
+            errors=(
+                "skills/one/a.md: conflict",
+                "skills/one/b.md: unreadable",
+                "skills/one/c.md: conflict",
+            ),
+        )
+
+        text = Reporter().plan_text(Plan((plan,), {}), applied=False)
+
+        assert text.count("conflict") == 1, f"Expected one conflict, got {text!r}"
+        assert "skills/one/ (2 files): conflict" in text, (
+            f"Expected both conflicts counted, got {text!r}"
+        )
+
     def test_json_includes_apply_failure_and_actual_count(self, tmp_path: Path) -> None:
         """Report application failures and successful prefixes in JSON."""
         plan = self.plan(tmp_path)
