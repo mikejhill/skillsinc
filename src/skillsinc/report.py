@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Sequence, Set
 from dataclasses import asdict, dataclass
 from typing import Final
 
@@ -399,14 +400,7 @@ class Reporter:
         lines.extend(
             f"  error: {error}" for error in self._collapse_errors(plan.errors)
         )
-        changes = [
-            (change.path, self._change_label(change), self._change_suffix(change))
-            for change in plan.changes
-        ]
-        lines.extend(
-            f"  {label} {path}{suffix}"
-            for path, label, suffix in self._collapse(changes)
-        )
+        lines.extend(self._changes_text(plan.changes))
         for skip in plan.skipped:
             if skip.lossy:
                 lines.append(f"  skipped (lossy) {skip.item}: {skip.reason}")
@@ -432,10 +426,79 @@ class Reporter:
                 lines.append(f"  withheld {entry.item}: {', '.join(others)}")
         return lines
 
+    def _changes_text(self, changes: Sequence[Change]) -> list[str]:
+        """Return a line per change, or per skill unless verbose."""
+        groups: dict[str, list[Change]] = {}
+        for change in changes:
+            # Blocks and entries share one path, so each keeps its own line.
+            whole_file = not (change.block or change.entry)
+            skill = self._skill_directory(change.path) if whole_file else None
+            key = skill or f"{change.path}\0{change.entry}"
+            groups.setdefault(key, []).append(change)
+
+        lines: list[str] = []
+        for key, members in groups.items():
+            if key.endswith("/"):
+                lines.extend(self._skill_text(key, members))
+            else:
+                lines.extend(
+                    f"  {self._action_label(change.action)} {change.path}"
+                    f"{self._change_suffix(change)}"
+                    for change in members
+                )
+        return lines
+
+    @classmethod
+    def _skill_text(cls, skill: str, changes: Sequence[Change]) -> list[str]:
+        """Return one line for a skill's files, then any notes only some of them have.
+
+        Mixed actions are counted like the closing summary counts them.
+        """
+        actions = Counter(change.action for change in changes)
+        files = cls._file_count(len(changes))
+        if len(actions) > 1:
+            counts = ", ".join(
+                f"{actions[action]} {action.value}"
+                for action in Action
+                if action in actions
+            )
+            files = f"{files}: {counts}"
+        label = cls._action_label(cls._skill_action(actions.keys()))
+        line = f"  {label} {skill} ({files})"
+
+        notes = Counter(change.note for change in changes if change.note)
+        if len(notes) == 1 and notes.total() == len(changes):
+            return [f"{line}  ({changes[0].note})"]
+        return [
+            line,
+            *(
+                f"      {note} ({cls._file_count(count)})"
+                for note, count in notes.items()
+            ),
+        ]
+
     @staticmethod
-    def _change_label(change: Change) -> str:
+    def _skill_action(actions: Set[Action]) -> Action:
+        """Return the action that describes a skill whose files have ``actions``."""
+        if len(actions) == 1:
+            return next(iter(actions))
+        if Action.ADOPT in actions:  # Taking over unowned files must stand out.
+            return Action.ADOPT
+        if actions == {Action.DELETE, Action.FORGET}:
+            return Action.DELETE
+        if actions == {Action.TRACK, Action.FORGET}:  # Writes no files.
+            return Action.TRACK
+        return Action.UPDATE
+
+    @staticmethod
+    def _action_label(action: Action) -> str:
         """Return the symbol and action column for a change."""
-        return f"{SYMBOLS[change.action]} {change.action.value:<6}"
+        return f"{SYMBOLS[action]} {action.value:<6}"
+
+    @staticmethod
+    def _file_count(count: int) -> str:
+        """Return ``count`` with the matching form of "file"."""
+        return f"{count} file{'' if count == 1 else 's'}"
 
     @staticmethod
     def _change_suffix(change: Change) -> str:
@@ -447,36 +510,16 @@ class Reporter:
 
     def _collapse_errors(self, errors: Sequence[str]) -> list[str]:
         """Merge per-file errors with the same message inside one skill."""
-        entries = []
+        merged: Counter[tuple[str, str]] = Counter()
         for error in errors:
             path, separator, message = error.partition(": ")
-            if not separator:
-                path, message = error, ""
-            entries.append((path, "", f": {message}" if message else ""))
-        return [f"{path}{message}" for path, _, message in self._collapse(entries)]
-
-    def _collapse(
-        self, entries: Sequence[tuple[str, str, str]]
-    ) -> list[tuple[str, str, str]]:
-        """Merge consecutive ``(path, label, suffix)`` entries within one skill.
-
-        Unless verbose, ``skills/<name>/...`` files that share a label and suffix
-        become one ``skills/<name>/ (N files)`` entry.
-        """
-        merged: list[tuple[str, str, str, int]] = []
-        for path, label, suffix in entries:
-            group = self._skill_directory(path) or path
-            if merged and merged[-1][:3] == (group, label, suffix):
-                merged[-1] = (group, label, suffix, merged[-1][3] + 1)
-            else:
-                merged.append((group, label, suffix, 1))
-
-        collapsed: list[tuple[str, str, str]] = []
-        for group, label, suffix, count in merged:
-            plural = "" if count == 1 else "s"
-            shown = f"{group} ({count} file{plural})" if group.endswith("/") else group
-            collapsed.append((shown, label, suffix))
-        return collapsed
+            merged[self._skill_directory(path) or path, separator + message] += 1
+        return [
+            f"{path} ({self._file_count(count)}){message}"
+            if path.endswith("/")
+            else f"{path}{message}"
+            for (path, message), count in merged.items()
+        ]
 
     def _skill_directory(self, path: str) -> str | None:
         """Return ``skills/<name>/`` for a file inside a skill, unless verbose."""

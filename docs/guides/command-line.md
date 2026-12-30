@@ -68,6 +68,16 @@ A run lock (`$XDG_STATE_HOME/skillsinc/sync.lock`, or `.config/skillsinc/state/s
 | `=`    | `track`  | Record ownership of a file that already matches            |
 | `?`    | `forget` | Stop managing a file without touching it                   |
 
+Files of one skill share one line, labeled `update` when their actions differ and with a count of each action. A note that applies to only some of the files, such as local edits being overwritten, follows on its own line. `--verbose` lists every file instead.
+
+```text
+agents (agents) -> /home/me/.agents
+  ~ update skills/meeting-notes/ (8 files: 2 create, 6 update)
+      overwrites local edits (1 file)
+```
+
+A mixed line is labeled `adopt` when any file is adopted, `delete` when files are only deleted or forgotten, and `track` when they are only tracked or forgotten.
+
 ## JSON report
 
 `plan --json` and `sync --json` print one object. Consumers must ignore unknown fields; `version` changes only for incompatible changes.
