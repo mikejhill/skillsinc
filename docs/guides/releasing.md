@@ -11,7 +11,7 @@ the current `main` even when a CI-only change leaves its release notes unchanged
 2. On every push to `main`, the **Release** workflow, as the owner's release GitHub App, tags a merged release pull request and opens or updates the next one, titled `chore: release X.Y.Z`. It bumps the version in `pyproject.toml`, `uv.lock`, and `.release-please-manifest.json`, and writes the release's `CHANGELOG.md` entry. The App-opened PR starts **CI** and **Security** through its own PR events. Without the App the Release job fails before Release Please runs. With repository variable `RELEASE_AUTO_MERGE` set to `true`, the App arms auto-merge, so the release PR merges once its required checks pass.
 3. The `main` run started by merging the release pull request creates the `vX.Y.Z` tag and its GitHub release as a draft ([decision 0036](../decisions/0036-draft-releases.md)). The App's tag push starts a Release run on the tag ([decision 0033](../decisions/0033-tag-triggered-release.md)), which:
    - checks that the tag is a SemVer version tag on `main` whose manifest names the same version,
-   - runs the full CI workflow against the tagged commit,
+   - waits for `main`'s CI run on exactly the tagged commit, and stops unless it passed ([decision 0043](../decisions/0043-release-waits-for-main-ci.md)),
    - builds the sdist and wheel once, checks their metadata and that their version matches the tag, and smoke-tests the installed wheel,
    - creates build-provenance attestations,
    - attaches the distributions to the GitHub release, keeping any identical file already attached,
@@ -52,13 +52,15 @@ The `Protected main` ruleset needs no bypass: release-please changes `main` only
 
 ## Commit and artifact boundary
 
-Only tag runs build and publish. A tag run's ref and commit are the tag's, so CI, the build, the attestation, and the publish all use the tagged commit and the provenance names the tag. The run releases only a SemVer tag whose commit is on `main` and whose manifest names the same version; with the tag rulesets, that is a tag the App created for a merged release PR. Reusable CI checks out that commit, and the publisher consumes the artifact ID from the build in the same run.
+Only tag runs build and publish. A tag run's ref and commit are the tag's, so the CI check, the build, the attestation, and the publish all use the tagged commit and the provenance names the tag. The run releases only a SemVer tag whose commit is on `main` and whose manifest names the same version; with the tag rulesets, that is a tag the App created for a merged release PR. The CI check accepts only `main`'s run on that commit (or a manual run on `main` or the tag), and the publisher consumes the artifact ID from the build in the same run.
 
 ## Recovery
 
 | Failure | Action |
 | --- | --- |
-| Tagged, but CI, the build, or attaching failed for a transient reason | `gh workflow run release.yml --ref vX.Y.Z`. Attached files with the same digest are kept; a rebuild that produces different bytes stops before PyPI |
+| Tagged, but `main`'s CI run failed for a transient reason | Re-run CI's failed jobs, then the release's failed jobs |
+| Tagged, but the commit has no CI run | `gh workflow run ci.yml --ref vX.Y.Z`, then re-run the release's failed jobs |
+| Tagged, but the build or attaching failed for a transient reason | `gh workflow run release.yml --ref vX.Y.Z`. Attached files with the same digest are kept; a rebuild that produces different bytes stops before PyPI |
 | Tagged, and the failure comes from the tagged source | Fix it on `main` with a `fix:` commit and release the next patch version. Rebuilding the same tag rebuilds the same defect |
 | Version PR merged, but no tag | Re-run the latest `main` Release run; the writer tags any merged release PR it finds. A run that failed at startup (`startup_failure`) can't be re-run: fix the cause, then merge any change to `main` as the owner. If tagging keeps failing, follow [Tag a merged version PR by hand](#tag-a-merged-version-pr-by-hand) |
 | Tag created, but no Release run on the tag (`startup_failure`, or none at all) | Fix the cause (for example the Actions policy), then `gh workflow run release.yml --ref vX.Y.Z` |

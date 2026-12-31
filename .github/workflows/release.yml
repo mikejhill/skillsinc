@@ -55,20 +55,19 @@ jobs:
         echo "version=$manifest" >> "$GITHUB_OUTPUT"
     permissions:
       contents: read
-  ci:
+  # Nothing is built or published until CI has passed on exactly this commit. The
+  # release PR's merge already started that run on main.
+  require-ci:
     name: CI
     needs: target
-    # Local call: on a tag run this is the tag's own CI workflow.
-    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
-    with:
-      source_sha: ${{ github.sha }}
+    uses: mikejhill/workflows/.github/workflows/require-ci.yml@9ca144c4dd81da731d04e48ae1155753c721945a # v1.2.0
     permissions:
-      contents: read
+      actions: read
   build:
     name: Build distributions
     needs:
     - target
-    - ci
+    - require-ci
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
