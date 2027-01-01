@@ -202,6 +202,6 @@ class ProfileSelector:
             config,
             routes=routes,
             destinations=destinations,
-            inactive_routes=dropped,
+            inactive_routes=(*config.inactive_routes, *dropped),
         )
         return narrowed, inactive

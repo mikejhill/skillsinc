@@ -5,22 +5,20 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Final, NoReturn
 
 from skillsinc.conditions import SYSTEMS, Condition, SyncProfile
-from skillsinc.entries import JsonDocument
 from skillsinc.exceptions import ConfigurationError
-from skillsinc.jsonc import Jsonc
+from skillsinc.layers import CONFIG_VERSION, LOCATIONS, LayerReader, Layers
 from skillsinc.models import Customization, Kind, valid_name
 from skillsinc.paths import PROJECT_CONFIG, PROJECT_STATE, Environment, absolute
 from skillsinc.profiles.registry import ProfileRegistry
 from skillsinc.schedule import parse_interval
 
-CONFIG_VERSION: Final = 1
 # Names no item is read from; what an item's own folder holds is judged by
 # ``contents`` instead (decision 0041)
 DEFAULT_EXCLUDE: Final = (".*", "INTENT.md", "*.intent.md", "__pycache__", "*.pyc")
@@ -45,13 +43,7 @@ COMMIT: Final = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 # ``scheme://userinfo@``: any userinfo may be a token, except an SSH user name
 USERINFO: Final = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/@\s]*)@")
 SSH_SCHEMES: Final = frozenset({"ssh://", "git+ssh://", "ssh+git://"})
-LOCATIONS: Final = ("path", "github", "git")
 FORMATS: Final = ("library", "apm")
-TOML_RETIRED: Final = (
-    "TOML configuration is no longer read; rewrite it as config.json, see"
-    " https://github.com/mikejhill/skillsinc/blob/main/docs/guides/configuration.md"
-    "#migrating-from-toml"
-)
 
 
 def mask(text: str) -> str:
@@ -178,6 +170,9 @@ class RouteConfig:
     """Sync profiles this route belongs to; empty applies on every run."""
     plugins: str = EXPAND
     """``expand`` splits plugins into items; ``copy`` delivers their folders."""
+    name: str = ""
+    """What a file that includes this route's file calls it, to override it."""
+    enabled: bool = True
 
     @property
     def copies(self) -> bool:
@@ -235,7 +230,10 @@ class Config:
     profiles: Mapping[str, SyncProfile] = field(default_factory=dict[str, SyncProfile])
     """Named sync profiles that routes may belong to."""
     inactive_routes: tuple[RouteConfig, ...] = ()
-    """Routes left out by inactive profiles; still checked for source overlaps."""
+    """Disabled routes and ones inactive profiles leave out; still checked for
+    source overlaps."""
+    layers: Layers | None = None
+    """Where each value came from, or None for a file without ``includes``."""
 
     def state_directory(self, environment: Environment) -> Path:
         """Return where this configuration keeps its manifests and run lock.
@@ -380,7 +378,7 @@ class Table:
 
 
 class ConfigLoader:
-    """Read a configuration file into validated ``Config`` values."""
+    """Read a configuration file, and what it includes, into a ``Config``."""
 
     def __init__(self, profiles: ProfileRegistry, environment: Environment) -> None:
         self._profiles = profiles
@@ -390,9 +388,23 @@ class ConfigLoader:
         """Parse and validate ``path``, or ``text`` as if it were its content.
 
         Raises:
-            ConfigurationError: If the file is missing, malformed, or inconsistent.
+            ConfigurationError: If the file, or one it includes, is missing,
+                malformed, or inconsistent.
         """
-        root = Table(self._read(path, text), path.name)
+        data, layers = LayerReader(self._environment).read(path, text)
+        try:
+            return self._build(path, data, layers)
+        except ConfigurationError as err:
+            if layers is None:
+                raise
+            msg = f"{err} (merged from {layers.describe()})"
+            raise ConfigurationError(msg) from err
+
+    def _build(
+        self, path: Path, data: Mapping[str, object], layers: Layers | None
+    ) -> Config:
+        """Validate the merged ``data`` of ``path``."""
+        root = Table(data, path.name)
         schema = root.string("$schema")
         version = root.integer("version")
         if version != CONFIG_VERSION:
@@ -416,10 +428,19 @@ class ConfigLoader:
         routes = tuple(self._route(table) for table in root.table_list("routes"))
         root.finish()
 
-        config = Config(path, sources, destinations, routes, project, schema, profiles)
+        config = Config(
+            path,
+            sources,
+            destinations,
+            routes,
+            project,
+            schema,
+            profiles,
+            layers=layers,
+        )
         self._check_references(config)
         self._check_overlaps(config)
-        return config
+        return self._without_disabled_routes(config)
 
     # Sections
 
@@ -818,28 +839,91 @@ class ConfigLoader:
             allow_lossy=table.boolean("allow_lossy", default=False),
             profiles=table.strings("profiles"),
             plugins=plugins,
+            name=table.string("name", "") or "",
+            enabled=table.boolean("enabled", default=True),
         )
         table.finish()
         return route
+
+    @staticmethod
+    def _without_disabled_routes(config: Config) -> Config:
+        """Set disabled routes aside, and every destination only they reach.
+
+        Such a destination is left alone, like one only inactive profiles
+        reach, so disabling a route never empties a whole harness folder.
+        """
+        disabled = [route for route in config.routes if not route.enabled]
+        if not disabled:
+            return config
+        routes = tuple(route for route in config.routes if route.enabled)
+        reached = {name for route in routes for name in route.destinations}
+        frozen = {name for route in disabled for name in route.destinations} - reached
+        return replace(
+            config,
+            routes=routes,
+            destinations={
+                name: replace(destination, enabled=False)
+                if name in frozen
+                else destination
+                for name, destination in config.destinations.items()
+            },
+            inactive_routes=tuple(
+                # It may still name a source this configuration removed
+                replace(
+                    route,
+                    sources=tuple(
+                        name for name in route.sources if name in config.sources
+                    ),
+                )
+                for route in disabled
+            ),
+        )
 
     # Validation
 
     @staticmethod
     def _check_references(config: Config) -> None:
-        """Every route must name existing sources and destinations."""
+        """Every route must name existing sources and destinations.
+
+        A disabled route may still name ones an overriding file removed.
+        """
+        layers = config.layers
+        names: set[str] = set()
         for index, route in enumerate(config.routes):
             where = f"routes[{index}]"
+            if route.name:
+                where += f" ({route.name})"
+                if route.name in names:
+                    msg = f"{where}: two routes are named {route.name!r}"
+                    raise ConfigurationError(msg)
+                names.add(route.name)
             if not route.sources or not route.destinations:
                 msg = f"{where}: needs at least one source and one destination"
                 raise ConfigurationError(msg)
-            missing = [name for name in route.sources if name not in config.sources]
-            missing += [
-                name for name in route.destinations if name not in config.destinations
-            ]
+
+            def unknown(
+                section: str,
+                used: tuple[str, ...],
+                known: Mapping[str, object],
+                *,
+                lenient: bool = not route.enabled,
+            ) -> list[str]:
+                """Return the undefined names, minus ones removed on purpose."""
+                return [
+                    name
+                    for name in used
+                    if name not in known
+                    and not (
+                        lenient and layers is not None and layers.removes(section, name)
+                    )
+                ]
+
+            missing = unknown("sources", route.sources, config.sources)
+            missing += unknown("destinations", route.destinations, config.destinations)
             if missing:
                 msg = f"{where}: unknown source/destination: {', '.join(missing)}"
                 raise ConfigurationError(msg)
-            undefined = [name for name in route.profiles if name not in config.profiles]
+            undefined = unknown("profiles", route.profiles, config.profiles)
             if undefined:
                 msg = (
                     f"{where}.profiles: undefined profile(s): {', '.join(undefined)};"
@@ -880,27 +964,3 @@ class ConfigLoader:
                 if second_path != first_path:
                     msg += "; only a files destination may sit inside another"
                 raise ConfigurationError(msg)
-
-    # Internals
-
-    @staticmethod
-    def _read(path: Path, text: str | None = None) -> dict[str, object]:
-        """Read and parse the JSONC file: JSON plus comments and trailing commas."""
-        if path.suffix == ".toml":
-            msg = f"{path}: {TOML_RETIRED}"
-            raise ConfigurationError(msg)
-        try:
-            if text is None:
-                text = path.read_text(encoding="utf-8-sig")
-        except FileNotFoundError as err:
-            legacy = path.with_suffix(".toml")
-            hint = TOML_RETIRED if legacy.is_file() else "run `skillsinc init`"
-            msg = f"configuration file not found: {path} ({hint})"
-            raise ConfigurationError(msg) from err
-        try:
-            plain = Jsonc.blank_trailing_commas(Jsonc.blank_comments(text))
-            data = JsonDocument.load(plain.encode())
-        except ValueError as err:
-            msg = f"{path}: invalid JSONC: {err}"
-            raise ConfigurationError(msg) from err
-        return dict(data)

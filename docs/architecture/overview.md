@@ -25,6 +25,7 @@ graph LR
 | Module                        | Responsibility                                                         |
 | ----------------------------- | ---------------------------------------------------------------------- |
 | `config`                      | Parse and validate `config.json` (JSONC) into frozen dataclasses       |
+| `layers`                      | Read a config and its `includes`; merge them, recording each origin    |
 | `conditions`, `selection`     | Define sync profiles; choose the active ones and narrow routes to them |
 | `sources`                     | Read a library completely, expanding plugins, or raise `SourceError`   |
 | `contents`                    | Decide which files inside an item are delivered, and which are not     |

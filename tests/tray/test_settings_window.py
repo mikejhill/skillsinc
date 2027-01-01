@@ -278,6 +278,22 @@ class TestConfiguration:
         assert tray.sandbox.config_path.read_text(encoding="utf-8") == before
         assert window.isVisible()
 
+    def test_included_names_are_offered(
+        self, tray: Tray, window: SettingsWindow
+    ) -> None:
+        """A route can use what an included file defines; a broken one hides it."""
+        assert "includes other files" not in window.config_note.text()
+        shared = tray.sandbox.config_path.with_name("shared.json")
+        shared.write_text('{"version": 1, "sources": {"team": {"path": "x"}}}')
+        data = {**_config(tray), "includes": ["shared.json"]}
+        tray.sandbox.config_path.write_text(json.dumps(data), encoding="utf-8")
+        window.load()
+
+        assert "includes other files" in window.config_note.text()
+        assert window._names()["sources"] == ["library", "team"]
+        shared.unlink()
+        assert window._names()["sources"] == ["library"]
+
     def test_profiles_and_route_removal(
         self, tray: Tray, window: SettingsWindow
     ) -> None:

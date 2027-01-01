@@ -12,7 +12,8 @@ existing plan and sync workflow.
 
 Run `skillsinc --version` and inspect `skillsinc plan --help`. Read the active
 configuration named there (normally `~/.config/skillsinc/config.json`, honoring
-`XDG_CONFIG_HOME`). Resolve the selected source's path and routes. The tool
+`XDG_CONFIG_HOME`) and any file its `includes` names; `skillsinc plan` shows
+which file each value came from. Resolve the selected source's path and routes. The tool
 repository is separate from the user's library. Do not replace an existing
 configuration with `init --force` to edit guidance.
 

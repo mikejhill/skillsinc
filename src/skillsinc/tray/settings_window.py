@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 from skillsinc.config import PLUGIN_MODES, Config, ConfigurationError
 from skillsinc.configedit import (
     ROUTES,
+    SECTIONS,
     ConfigDocument,
     ConfigEditError,
     PendingWrite,
@@ -130,6 +131,7 @@ PROFILES: Final = Section(
     ("description", "default", "when"),
 )
 ROUTE_FIELDS: Final = (
+    Field("name", "Name", hint="Overrides the included route of this name"),
     Field("sources", "Sources", "names", ("sources",)),
     Field("destinations", "Destinations", "names", ("destinations",)),
     Field("include", "Include", "list", hint="kind/name globs, one per line"),
@@ -137,8 +139,9 @@ ROUTE_FIELDS: Final = (
     Field("allow_lossy", "Allow lossy conversions", "bool"),
     Field("plugins", "Plugins", "choice", ("", *PLUGIN_MODES)),
     Field("profiles", "Profiles", "names", ("profiles",)),
+    Field("enabled", "Enabled", "bool", default=True),
 )
-ROUTE_COLUMNS: Final = ("sources", "destinations", "include", "profiles")
+ROUTE_COLUMNS: Final = ("sources", "destinations", "include", "profiles", "name")
 
 
 type Changed = Callable[[str, str, str], None]
@@ -567,7 +570,13 @@ class SettingsWindow(QDialog):
             problems = [f"{err}. The configuration tabs are unavailable."]
         self._config_shown = config
         self._build_sections()
-        self.config_note.setText(f"Configuration: {config}")
+        note = f"Configuration: {config}"
+        if self.document is not None and self.document.includes:
+            note += (
+                "\nIt includes other files. These tabs show and edit only its own"
+                " values; run `skillsinc plan` to see the merged result."
+            )
+        self.config_note.setText(note)
         return problems
 
     def _target(self) -> Path:
@@ -728,10 +737,19 @@ class SettingsWindow(QDialog):
         document = self.document
         if document is None:
             return {}
-        return {
-            section: list(document.section(section))
-            for section in ("sources", "destinations", "profiles")
+        names: dict[str, list[str]] = {
+            section: list(document.section(section)) for section in SECTIONS
         }
+        if document.includes:
+            try:
+                merged = document.validate(self._validate)
+            except ConfigurationError:
+                # Saving reports the problem; until then offer the file's own names
+                return names
+            inherited = (merged.sources, merged.destinations, merged.profiles)
+            for section, entries in zip(SECTIONS, inherited, strict=True):
+                names[section] += [n for n in entries if n not in names[section]]
+        return names
 
     def _checked_profiles(self) -> list[str]:
         return [

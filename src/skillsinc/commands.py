@@ -178,6 +178,7 @@ class PlanCommand:
         config = ConfigLoader(self._profiles, self._environment).load(
             settings.config_path
         )
+        layers = config.layers
         config, selection = ProfileSelector(self._environment).select(
             config, settings.profiles
         )
@@ -207,6 +208,7 @@ class PlanCommand:
                     configuration=pending.changes,
                     configuration_warnings=pending.warnings,
                     selection=selection,
+                    layers=layers,
                 )
                 if settings.json_output
                 else reporter.plan_text(
@@ -215,6 +217,7 @@ class PlanCommand:
                     configuration=pending.changes,
                     configuration_warnings=pending.warnings,
                     selection=selection,
+                    layers=layers,
                 )
             )
             return 0 if plan.ok else 1
@@ -246,6 +249,7 @@ class PlanCommand:
                     configuration=maintained.applied,
                     configuration_warnings=maintained.warnings,
                     selection=selection,
+                    layers=layers,
                 )
             )
         else:
@@ -256,6 +260,7 @@ class PlanCommand:
                     configuration=maintained.applied,
                     configuration_warnings=maintained.warnings,
                     selection=selection,
+                    layers=layers,
                 )
             )
             out.write(reporter.results_text(results))

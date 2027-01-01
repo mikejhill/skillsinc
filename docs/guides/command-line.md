@@ -97,6 +97,7 @@ A mixed line is labeled `adopt` when any file is adopted, `delete` when files ar
     "active": ["work"],
     "inactive_destinations": ["vscode"]
   },
+  "includes": null,
   "destinations": [
     {
       "name": "claude",
@@ -131,23 +132,24 @@ A mixed line is labeled `adopt` when any file is adopted, `delete` when files ar
 }
 ```
 
-| Field                     | Meaning                                                                                                                                                          |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ok`                      | False if any source failed, destination blocked, or apply step failed                                                                                            |
-| `applied`                 | True for `sync`                                                                                                                                                  |
-| `project`                 | Project root of a project configuration, else null                                                                                                               |
-| `source_errors`           | Source name to error message                                                                                                                                     |
-| `source_warnings`         | Source name to warning: a remote served from its last good checkout                                                                                              |
-| `warnings`                | Non-blocking problems, such as an `include` selector matching nothing                                                                                            |
-| `configuration`           | Config file and `config.schema.json` changes (see configuration)                                                                                                 |
-| `profiles`                | Null without [sync profiles](configuration.md#profiles); else `origin` (`command line`, `SKILLSINC_PROFILES`, `defaults`), `active`, and destinations left alone |
-| `destinations[].retired`  | True if removed from the configuration; `profile` is null                                                                                                        |
-| `destinations[].errors`   | Blocking errors; also apply failures after `sync`                                                                                                                |
-| `destinations[].changes`  | `entry` names the `container/key` changed inside a shared JSON file                                                                                              |
-| `destinations[].skipped`  | Items not delivered; `lossy` marks ones `allow_lossy` would accept                                                                                               |
-| `destinations[].withheld` | Files [left out](configuration.md#what-is-left-out) of delivered items, by path inside the item; `sensitive` marks likely credentials                            |
-| `destinations[].notes`    | Losses accepted through `allow_lossy`                                                                                                                            |
-| `destinations[].applied`  | Number of changes applied by `sync`                                                                                                                              |
+| Field                     | Meaning                                                                                                                                                                                  |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`                      | False if any source failed, destination blocked, or apply step failed                                                                                                                    |
+| `applied`                 | True for `sync`                                                                                                                                                                          |
+| `project`                 | Project root of a project configuration, else null                                                                                                                                       |
+| `source_errors`           | Source name to error message                                                                                                                                                             |
+| `source_warnings`         | Source name to warning: a remote served from its last good checkout                                                                                                                      |
+| `warnings`                | Non-blocking problems, such as an `include` selector matching nothing                                                                                                                    |
+| `configuration`           | Config file and `config.schema.json` changes (see configuration)                                                                                                                         |
+| `profiles`                | Null without [sync profiles](configuration.md#profiles); else `origin` (`command line`, `SKILLSINC_PROFILES`, `defaults`), `active`, and destinations left alone                         |
+| `includes`                | Null without [`includes`](configuration.md#includes); else `files` (weakest first), each source, destination, profile, and route with its `file` and `overrides`, and what was `removed` |
+| `destinations[].retired`  | True if removed from the configuration; `profile` is null                                                                                                                                |
+| `destinations[].errors`   | Blocking errors; also apply failures after `sync`                                                                                                                                        |
+| `destinations[].changes`  | `entry` names the `container/key` changed inside a shared JSON file                                                                                                                      |
+| `destinations[].skipped`  | Items not delivered; `lossy` marks ones `allow_lossy` would accept                                                                                                                       |
+| `destinations[].withheld` | Files [left out](configuration.md#what-is-left-out) of delivered items, by path inside the item; `sensitive` marks likely credentials                                                    |
+| `destinations[].notes`    | Losses accepted through `allow_lossy`                                                                                                                                                    |
+| `destinations[].applied`  | Number of changes applied by `sync`                                                                                                                                                      |
 
 ## Source status
 

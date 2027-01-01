@@ -20,6 +20,7 @@ from typing import Final
 from skillsinc.config import Config, ConfigurationError
 from skillsinc.entries import JsonDocument
 from skillsinc.jsonc import Jsonc
+from skillsinc.layers import INCLUDES
 from skillsinc.models import JsonValue
 from skillsinc.schema import BOM, write_atomically
 
@@ -80,14 +81,23 @@ class ConfigDocument:
         """Return True if any value differs from the file as read."""
         return self._data != self._loaded
 
+    @property
+    def includes(self) -> bool:
+        """Return True if other files are merged under this one."""
+        return INCLUDES in self._data
+
     def section(self, name: str) -> dict[str, Table]:
-        """Return a copy of a keyed section (``sources``, ``destinations``, …)."""
+        """Return a copy of a keyed section (``sources``, ``destinations``, …).
+
+        A null entry, which removes an included one, is left out and kept as is.
+        """
         raw = self._data.get(name)
         if not isinstance(raw, dict):
             return {}
         return {
             key: copy.deepcopy(value) if isinstance(value, dict) else {}
             for key, value in raw.items()
+            if value is not None
         }
 
     def put(self, name: str, key: str, table: Table, *, old_key: str = "") -> None:
