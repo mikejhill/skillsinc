@@ -184,6 +184,9 @@ class TestMerge:
         assert list(config.sources) == ["right"]
         assert config.sources["right"].path.resolve() == files.root / "real/lib"
 
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="Windows drops .. without looking"
+    )
     def test_a_path_that_cannot_be_followed_is_not_simplified(
         self, files: Files
     ) -> None:
