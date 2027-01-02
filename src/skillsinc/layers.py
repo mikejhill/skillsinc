@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, NoReturn
 
@@ -69,6 +69,8 @@ class Layers:
 
     files: tuple[Path, ...]
     """Every file read, weakest first; the configuration itself is last."""
+    named: tuple[Path, ...]
+    """Every path that must stay in place: ``files`` and other names for them."""
     data: Mapping[str, object]
     """The merged configuration, before validation."""
     origins: Mapping[Key, Path]
@@ -121,6 +123,15 @@ def local(url: str) -> bool:
     return bool(url) and not url.startswith("-") and ":" not in before_slash
 
 
+@dataclass(slots=True)
+class Found:
+    """What following ``includes`` has come across so far."""
+
+    named: list[Path]
+    seen: set[object]
+    layers: list[tuple[Path, Object]] = field(default_factory=list)
+
+
 class LayerReader:
     """Read a configuration file together with everything it includes."""
 
@@ -141,11 +152,11 @@ class LayerReader:
         data = self._parse(path, text)
         if INCLUDES not in data:
             return data, None
-        layers: list[tuple[Path, Object]] = []
-        main = absolute(path)
-        self._collect(main, data, (main,), {self._identity(main)}, layers)
+        main = self._tidy(path)
+        found = Found(named=[main], seen={self._identity(main)})
+        self._collect(main, data, (main,), found)
         merger = Merger()
-        for file, layer in layers:
+        for file, layer in found.layers:
             merger.add(file, layer)
         merged = {
             key: value
@@ -153,7 +164,11 @@ class LayerReader:
             if key not in {INCLUDES, ROUTES, *NAMED}
         } | merger.data
         return merged, Layers(
-            tuple(file for file, _ in layers), merged, merger.origins, merger.removed
+            tuple(file for file, _ in found.layers),
+            tuple(found.named),
+            merged,
+            merger.origins,
+            merger.removed,
         )
 
     # Internals
@@ -163,8 +178,7 @@ class LayerReader:
         path: Path,
         data: Object,
         chain: tuple[Path, ...],
-        seen: set[object],
-        layers: list[tuple[Path, Object]],
+        found: Found,
     ) -> None:
         """Append everything ``path`` includes, then ``path`` itself.
 
@@ -172,19 +186,20 @@ class LayerReader:
         so its routes are not doubled and it never undoes an override.
         """
         for target in self._targets(path, data):
+            found.named.append(target)
             identity = self._identity(target)
             if identity in {self._identity(link) for link in chain}:
                 loop = " -> ".join(str(link) for link in (*chain, target))
                 msg = f"{path}: {INCLUDES}: files include each other in a loop: {loop}"
                 raise ConfigurationError(msg)
-            if identity in seen:
+            if identity in found.seen:
                 continue
-            seen.add(identity)
+            found.seen.add(identity)
             included = self._parse(target, included_by=path)
             self._check_included(target, included)
             self._anchor(target, included)
-            self._collect(target, included, (*chain, target), seen, layers)
-        layers.append((path, data))
+            self._collect(target, included, (*chain, target), found)
+        found.layers.append((path, data))
 
     def _targets(self, path: Path, data: Object) -> list[Path]:
         """Return the files ``data`` includes, resolved against ``path``'s folder."""
@@ -195,8 +210,21 @@ class LayerReader:
             msg = f"{path}: {INCLUDES}: expected a list of file paths"
             raise ConfigurationError(msg)
         return [
-            absolute(self._environment.expand(str(item), path.parent)) for item in raw
+            self._tidy(self._environment.expand(str(item), path.parent)) for item in raw
         ]
+
+    @staticmethod
+    def _tidy(path: Path) -> Path:
+        """Return ``path`` absolute, without ``..`` unless that leads elsewhere.
+
+        The system follows a link before ``..``, so dropping both would name
+        another file than the one that is read.
+        """
+        plain, tidy = path.absolute(), absolute(path)
+        try:
+            return tidy if plain.resolve() == tidy.resolve() else plain
+        except (OSError, RuntimeError):
+            return plain
 
     @staticmethod
     def _identity(path: Path) -> object:
@@ -216,8 +244,11 @@ class LayerReader:
     def _check_included(path: Path, data: Object) -> None:
         """Refuse an included file that is not a configuration of its own."""
         version = data.get("version")
-        if version != CONFIG_VERSION or isinstance(version, bool):
+        if type(version) is not int or version != CONFIG_VERSION:
             msg = f"{path}: unsupported version {version!r} (expected {CONFIG_VERSION})"
+            raise ConfigurationError(msg)
+        if not isinstance(data.get("$schema", ""), str):
+            msg = f"{path}: $schema: expected a string"
             raise ConfigurationError(msg)
         if "project" in data:
             msg = (
@@ -241,11 +272,12 @@ class LayerReader:
             for entry in entries.values() if isinstance(entries, dict) else ():
                 raw = entry.get("path") if isinstance(entry, dict) else None
                 if isinstance(entry, dict) and isinstance(raw, str) and raw:
-                    entry["path"] = str(self._environment.expand(raw, path.parent))
+                    target = self._environment.expand(raw, path.parent)
+                    entry["path"] = str(self._tidy(target))
                 url = entry.get("git") if isinstance(entry, dict) else None
                 if isinstance(entry, dict) and isinstance(url, str) and local(url):
-                    target = absolute(self._environment.expand(url, path.parent))
-                    entry["git"] = target.as_posix()
+                    target = self._environment.expand(url, path.parent)
+                    entry["git"] = self._tidy(target).as_posix()
 
     @staticmethod
     def _parse(
@@ -328,6 +360,14 @@ class Merger:
         for name, value in overlay.items():
             child = (*key, name)
             current = base.get(name)
+            if (
+                name in LOCATIONS
+                and key[:-1] == (SOURCES,)
+                and value is not None
+                and not (isinstance(value, str) and value)
+            ):
+                # It would drop an inherited location before a later file hid it
+                self._fail(child, "expected a non-empty string")
             if value is None:
                 self._remove(base, name, child)
             elif isinstance(value, dict) and isinstance(current, dict):

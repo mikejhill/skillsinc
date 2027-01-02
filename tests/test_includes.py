@@ -170,6 +170,20 @@ class TestMerge:
 
         assert [route.name for route in config.inactive_routes] == ["main"]
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="links need privileges")
+    def test_parents_of_links_lead_where_the_system_says(self, files: Files) -> None:
+        """``link/..`` is the parent of the link's target, not of the link."""
+        (files.root / "real/sub").mkdir(parents=True)
+        (files.root / "main").mkdir()
+        (files.root / "main/link").symlink_to(files.root / "real/sub")
+        files.write("real/shared.json", {"sources": {"right": {"path": "lib"}}})
+        files.write("main/shared.json", {"sources": {"wrong": {"path": "lib"}}})
+
+        config = files.load({"includes": ["link/../shared.json"]})
+
+        assert list(config.sources) == ["right"]
+        assert config.sources["right"].path.resolve() == files.root / "real/lib"
+
     def test_home_paths(self, files: Files) -> None:
         """``~`` names the home folder."""
         target = files.environment.home / "dotfiles/shared.json"
@@ -246,6 +260,18 @@ class TestLocations:
 
         assert remote is not None
         assert remote.url == expected.format(root=files.root.as_posix())
+
+    def test_a_local_git_path_may_hold_spaces(self, files: Files) -> None:
+        """Home folders often do; a URL still may not."""
+        files.write("a b/git.json", {"sources": {"s": {"git": "./team.git"}}})
+
+        remote = files.load({"includes": ["../a b/git.json"]}).sources["s"].remote
+
+        assert remote is not None
+        assert remote.url == (files.root / "a b/team.git").as_posix()
+        assert "invalid repository URL" in files.fails(
+            {"sources": {"s": {"git": "https://host/a b.git"}}}
+        )
 
 
 class TestNull:
@@ -428,6 +454,8 @@ class TestErrors:
             ("", "invalid JSONC"),
             ("{}", "unsupported version None"),
             ('{"version": true}', "unsupported version True"),
+            ('{"version": 1.0}', "unsupported version 1.0"),
+            ('{"version": 1, "$schema": false}', r"\$schema: expected a string"),
             ('{"version": 1, "project": "."}', "not allowed in an included file"),
             ('{"version": 1, "sourcse": {}}', r"unknown key\(s\): sourcse"),
             ('{"version": 1, "sources": []}', "sources: expected an object"),
@@ -458,6 +486,15 @@ class TestErrors:
         error = files.fails({"includes": includes, "destinations": {name: {}}})
 
         assert f"{files.root / 'bad.json'}: destinations.{name}" in error
+
+    def test_a_bad_location_does_not_drop_the_ref(self, files: Files) -> None:
+        """A wrong path must not count as a switch to a local folder."""
+        files.write("bad.json", {"sources": {"team": {"path": False}}})
+        main = {"sources": {"team": {"github": "acme/skills"}}}
+
+        error = files.fails({"includes": [*BASE["includes"], "../bad.json"]} | main)
+
+        assert "bad.json: sources.team.path: expected a non-empty string" in error
 
     def test_an_object_is_not_replaced_by_a_value(self, files: Files) -> None:
         """The rule holds inside entries too."""
@@ -528,6 +565,50 @@ class TestRuns:
         assert status == 1, output
         assert f"would delete {delivered}, a configuration file this run" in output
         assert delivered.is_file()
+
+    def test_another_name_for_an_included_file_is_kept(self, sandbox: Sandbox) -> None:
+        """It merges once, but the next run still looks for both names."""
+        shared = sandbox.library / "files/shared.json"
+        shared.parent.mkdir()
+        shared.write_text('{"version": 1}', encoding="utf-8")
+        sandbox.configure()
+        assert sandbox.run("sync")[0] == 0
+        delivered = sandbox.root / "files/shared.json"
+        base = sandbox.environment.home / "base.json"
+        base.hardlink_to(delivered)
+        sandbox.config_path.write_text(
+            json.dumps({"version": 1, "includes": [str(base), str(delivered)]}),
+            encoding="utf-8",
+        )
+
+        assert sandbox.run("sync")[0] == 1
+        assert delivered.is_file()
+
+    def test_a_missing_folder_does_not_hide_an_included_file(
+        self, sandbox: Sandbox
+    ) -> None:
+        """``missing/../out`` is ``out`` once the sync has made the folder."""
+        source = sandbox.library / "files/shared.json"
+        source.parent.mkdir()
+        source.write_text('{"version": 1, "sources": {}}', encoding="utf-8")
+        home = sandbox.environment.home
+        shared = home / "out/shared.json"
+        shared.parent.mkdir()
+        shared.write_text('{"version": 1}', encoding="utf-8")
+        sandbox.config_path.parent.mkdir(parents=True)
+        config = {
+            "version": 1,
+            "includes": [str(shared)],
+            "sources": {"s": {"path": sandbox.library.as_posix()}},
+            "destinations": {
+                "o": {"profile": "files", "path": f"{home.as_posix()}/missing/../out"}
+            },
+            "routes": [{"sources": ["s"], "destinations": ["o"]}],
+        }
+        sandbox.config_path.write_text(json.dumps(config), encoding="utf-8")
+
+        assert sandbox.run("sync")[0] == 1
+        assert shared.read_text(encoding="utf-8") == '{"version": 1}'
 
     def test_parent_paths_in_a_project_sync_twice(self, sandbox: Sandbox) -> None:
         """The recorded folder and the configured one are compared alike."""

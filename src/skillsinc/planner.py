@@ -24,7 +24,7 @@ from skillsinc.models import (
     Kind,
     Rendering,
 )
-from skillsinc.paths import Environment, destination_file
+from skillsinc.paths import Environment, absolute, destination_file
 from skillsinc.plan import Change, DestinationPlan, ItemWithheld, Plan, Skip
 from skillsinc.profiles.registry import ProfileRegistry
 from skillsinc.sources import UNREADABLE, SourceReader
@@ -149,7 +149,7 @@ class Planner:
         planned: dict[str, DestinationPlan] = {}
         for name in order:
             covers = Covers(planned, applied=frozenset(targets))
-            planned[name] = self._plan_destination(
+            plan = self._plan_destination(
                 config,
                 config.destinations[name],
                 routes,
@@ -159,8 +159,9 @@ class Planner:
                 copied=copied,
                 adopt=adopt,
             )
+            planned[name] = self._sparing(config, plan)
         retired, unknown = ((), ()) if only else self._retired(config)
-        plans = tuple(self._sparing(config, planned[name]) for name in targets)
+        plans = tuple(planned[name] for name in targets)
         retired = tuple(self._sparing(config, plan) for plan in retired)
         used = {
             source
@@ -203,10 +204,13 @@ class Planner:
         An included file may sit in a folder a destination owned earlier, and
         deleting it would leave every later run without its configuration.
         """
-        files = (config.path,) if config.layers is None else config.layers.files
+        files = (config.path,) if config.layers is None else config.layers.named
         names = {file.name.casefold() for file in (*files, *map(Path.resolve, files))}
         for change in plan.changes:
             target = destination_file(plan.destination.path, change.path)
+            if not target.exists():
+                # Applying creates missing folders, after which ``..`` leads here
+                target = absolute(target)
             # Comparing names first keeps the disk out of every other change
             if (
                 change.writes

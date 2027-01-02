@@ -622,7 +622,9 @@ class ConfigLoader:
                 " github sources"
             )
             raise ConfigurationError(msg)
-        if url.startswith("-") or any(char.isspace() for char in url):
+        # A folder above a local repository may have a space in its name
+        bare = url.replace(" ", "") if Path(url).is_absolute() else url
+        if url.startswith("-") or any(char.isspace() for char in bare):
             msg = f"{where}.git: invalid repository URL {mask(url)!r}"
             raise ConfigurationError(msg)
         return url
