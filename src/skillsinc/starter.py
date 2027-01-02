@@ -7,9 +7,9 @@ import os
 from pathlib import Path
 from typing import Final
 
-from skillsinc.config import TOML_RETIRED
 from skillsinc.exceptions import ConfigurationError
 from skillsinc.guidance import GuidanceInstaller
+from skillsinc.layers import TOML_RETIRED
 from skillsinc.paths import PROJECT_CONFIG, Environment, absolute
 from skillsinc.profiles.registry import ProfileRegistry
 

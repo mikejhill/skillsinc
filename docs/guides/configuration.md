@@ -2,7 +2,7 @@
 
 This guide documents every key in `config.json`. `skillsinc init` writes a working starting point; edit it, then run `skillsinc plan`.
 
-The file keeps the `.json` extension but is read as JSONC: JSON plus `//` and `/* */` comments and trailing commas, as in VS Code's `settings.json` ([decision 0011](../decisions/0011-jsonc-configuration.md)). Duplicate keys and `null` values are errors; omit a key to get its default.
+The file keeps the `.json` extension but is read as JSONC: JSON plus `//` and `/* */` comments and trailing commas, as in VS Code's `settings.json` ([decision 0011](../decisions/0011-jsonc-configuration.md)). Duplicate keys are errors, and so is `null`, except to [remove an included value](#includes); omit a key to get its default.
 
 ## Location
 
@@ -88,6 +88,94 @@ of regenerating the config. See [the decision](../decisions/0014-optional-self-m
 ## `version`
 
 Required. Must be `1`.
+
+## `includes`
+
+Optional. A list of configuration files to merge under this one, so several machines can share settings and each keep only its differences ([decision 0044](../decisions/0044-includes.md)). Starting with **0.19.0**; earlier versions reject the key.
+
+```jsonc
+// ~/dotfiles/skillsinc/shared.json, the same on every machine
+{
+  "version": 1,
+  "sources": {
+    "library": { "path": "~/src/library" },
+    "old": { "path": "~/src/old" },
+  },
+  "destinations": { "claude": {}, "agents": {} },
+  "routes": [
+    {
+      "name": "main",
+      "sources": ["library"],
+      "destinations": ["claude", "agents"],
+    },
+    {
+      "name": "servers",
+      "sources": ["library"],
+      "destinations": ["claude"],
+      "include": ["mcp/*"],
+    },
+  ],
+}
+```
+
+```jsonc
+// ~/.config/skillsinc/config.json, this machine
+{
+  "version": 1,
+  "includes": ["~/dotfiles/skillsinc/shared.json"],
+  "sources": {
+    "library": { "disabled": ["skills/draft"] }, // keeps the shared path
+    "local": { "path": "~/src/local" }, // added
+    "old": null, // removed
+  },
+  "routes": [
+    { "name": "servers", "include": ["mcp/github"] }, // changes the shared route
+    { "sources": ["local"], "destinations": ["claude"] }, // added
+  ],
+}
+```
+
+Files merge in the order listed and the file holding `includes` comes last. A later file wins:
+
+| Value                                                                         | How a later file changes it                                                                                                    |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Objects: `sources`, `destinations`, `profiles`, each entry, `layout`, `when`… | Merged key by key. What the later file does not name stays                                                                     |
+| Text, numbers, `true`/`false`, and lists such as `include` or `disabled`      | Replaced whole. A list is never appended to, so repeat the shared items you want to keep                                       |
+| Any of the above, set to `null`                                               | Removed, as if the included file never had it. `null` with nothing to remove is an error                                       |
+| A source's `path`, `github`, or `git`                                         | Replaces an inherited location of another type; `path` also drops `ref`, `subdirectory`, and `refresh`. Everything else stays  |
+| `routes`                                                                      | Added after the included ones, except that a route with the [`name`](#routes) of an included route is merged into it, in place |
+
+- **Order of routes does not matter** to what is delivered; it only decides the order in reports.
+- **Drop a shared route** with `{ "name": "servers", "enabled": false }`. Items only it delivered are removed from destinations other routes reach. A destination nothing else reaches is left alone; remove it with `"claude": null` to have its managed files deleted. An unnamed shared route cannot be changed from another file, so name the ones that may need it.
+- **Removing a source that a route still uses is an error**, so a route never loses a source unnoticed.
+- **Paths** in an included file, and in `includes` itself, resolve against the file they are written in, as does a `git` location that is a local path. `~` is this machine's home directory. If that file is reached through a link, its folder is the one holding the link.
+- **Included files** are complete configuration files: JSONC with their own `"version": 1`, and may have `includes` too. `project` is not allowed in them. A file reached twice is merged once, at its first place; files that include each other are an error.
+- **Any problem stops the run** before anything is planned: a missing, unreadable, empty, or invalid included file never counts as one that shares nothing. A value may not replace an object, or the other way round.
+- **Nothing is written** to an included file, a destination whose sync would change one is blocked, and the merged result is never saved. `sync` adds `$schema` only to the file you run, and the settings window edits only that file's own values.
+- **State** belongs to the file you run, so moving settings into an included file changes nothing on disk.
+- **Secrets** still come from this machine's [`secrets.json`](#mcp-server-secrets).
+
+`skillsinc plan` starts with the merged result: every file, every source, destination, profile, and route with the number of the file it came from, which properties another file set, and what was removed. `sync` names only the included files unless you pass `--verbose`.
+
+```text
+Configuration files, later ones override earlier ones:
+  [1] /home/me/dotfiles/skillsinc/shared.json
+  [2] /home/me/.config/skillsinc/config.json
+  sources:
+    library [1]; [2] sets disabled
+    local [2]
+  destinations:
+    claude [1]
+    agents [1]
+  routes:
+    main [1]: library -> claude, agents
+    servers [1]: library -> claude; [2] sets include
+    routes[2] [2]: local -> claude
+  removed:
+    sources.old by [2]
+```
+
+For editor support in the shared file, set its `$schema` to a path that reaches a `config.schema.json`, or to `https://raw.githubusercontent.com/mikejhill/skillsinc/main/src/skillsinc/config.schema.json`.
 
 ## `project`
 
@@ -257,15 +345,17 @@ SkillSinc writes copies and records what it owns; it does not link harness folde
 
 ## `routes[]`
 
-| Key            | Required | Default    | Meaning                                                                      |
-| -------------- | -------- | ---------- | ---------------------------------------------------------------------------- |
-| `sources`      | yes      | —          | Source names                                                                 |
-| `destinations` | yes      | —          | Destination names                                                            |
-| `include`      | no       | `["*/*"]`  | `kind/name` glob patterns to select                                          |
-| `exclude`      | no       | `[]`       | `kind/name` glob patterns to drop after `include`                            |
-| `allow_lossy`  | no       | `false`    | Accept conversions that drop fields or change activation                     |
-| `plugins`      | no       | `"expand"` | `"copy"` delivers plugins as [whole folders](#copy-whole-plugins)            |
-| `profiles`     | no       | `[]`       | [Sync profiles](#profiles) this route belongs to; empty applies on every run |
+| Key            | Required | Default    | Meaning                                                                            |
+| -------------- | -------- | ---------- | ---------------------------------------------------------------------------------- |
+| `sources`      | yes      | —          | Source names                                                                       |
+| `destinations` | yes      | —          | Destination names                                                                  |
+| `include`      | no       | `["*/*"]`  | `kind/name` glob patterns to select                                                |
+| `exclude`      | no       | `[]`       | `kind/name` glob patterns to drop after `include`                                  |
+| `allow_lossy`  | no       | `false`    | Accept conversions that drop fields or change activation                           |
+| `plugins`      | no       | `"expand"` | `"copy"` delivers plugins as [whole folders](#copy-whole-plugins)                  |
+| `profiles`     | no       | `[]`       | [Sync profiles](#profiles) this route belongs to; empty applies on every run       |
+| `name`         | no       | —          | Unique name, so a file that [includes](#includes) this one can change the route    |
+| `enabled`      | no       | `true`     | `false` switches the route off; a destination only such routes reach is left alone |
 
 Plugin items match both `kind/name` and `plugins/<plugin>/kind/name`, so `"include": ["plugins/kit/*"]` selects one whole plugin and `"exclude": ["plugins/kit/*"]` drops it. Because a plugin item is also a plain item, `"include": ["agents/*"]` selects plugin agents too; add `"exclude": ["plugins/*/*/*"]` to a route that should carry library items only. Anything a plugin holds that SkillSinc does not sync (hooks, LSP servers, scripts, runtime manifest keys) is a loss on each of its items, so syncing part of a plugin needs `"allow_lossy": true`, unless the route copies it.
 

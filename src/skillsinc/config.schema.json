@@ -23,52 +23,39 @@
       "$ref": "#/$defs/text",
       "description": "Project root, relative to this file, that makes this a project configuration."
     },
+    "includes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/text"
+      },
+      "description": "Configuration files to merge under this one, weakest first. Objects merge key by key, any other value here replaces the included one, and null removes it. Paths may start with ~ and resolve against this file."
+    },
     "sources": {
       "type": "object",
       "description": "Libraries of authored customizations, by name.",
       "additionalProperties": {
-        "$ref": "#/$defs/source"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/source"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "destinations": {
       "type": "object",
       "description": "Harness folders that receive customizations, by name.",
       "additionalProperties": {
-        "$ref": "#/$defs/destination"
-      },
-      "properties": {
-        "generic": {
-          "$ref": "#/$defs/destination",
-          "if": {
-            "not": {
-              "required": [
-                "profile"
-              ]
-            }
+        "anyOf": [
+          {
+            "$ref": "#/$defs/destination"
           },
-          "then": {
-            "required": [
-              "path"
-            ]
-          },
-          "description": "A destination named generic uses the generic profile unless it names another, and then needs path."
-        },
-        "files": {
-          "$ref": "#/$defs/destination",
-          "if": {
-            "not": {
-              "required": [
-                "profile"
-              ]
-            }
-          },
-          "then": {
-            "required": [
-              "path"
-            ]
-          },
-          "description": "A destination named files uses the files profile unless it names another, and then needs path."
-        }
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "profiles": {
@@ -78,7 +65,14 @@
         "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
       },
       "additionalProperties": {
-        "$ref": "#/$defs/profile"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/profile"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "routes": {
@@ -114,107 +108,542 @@
       "additionalProperties": false,
       "properties": {
         "path": {
-          "$ref": "#/$defs/text",
-          "description": "Library directory; relative paths resolve against this file."
+          "description": "Library directory; relative paths resolve against this file.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "github": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$",
-          "description": "GitHub repository owner/repo."
+          "description": "GitHub repository owner/repo.",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "git": {
-          "$ref": "#/$defs/text",
-          "description": "Any Git URL, without credentials."
+          "description": "Any Git URL, without credentials.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "ref": {
-          "$ref": "#/$defs/text",
-          "description": "Branch, tag, refs/... name, or full commit SHA. Default: the remote's HEAD."
+          "description": "Branch, tag, refs/... name, or full commit SHA. Default: the remote's HEAD.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "subdirectory": {
-          "$ref": "#/$defs/text",
-          "description": "Relative path, using /, of the library inside the repository."
+          "description": "Relative path, using /, of the library inside the repository.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "refresh": {
-          "type": "string",
-          "pattern": "^\\s*(?:(?=\\d)(?:\\d+[dD])?(?:\\d+[hH])?(?:\\d+[mM])?(?:\\d+[sS])?|\\d+:[0-5]\\d(?::[0-5]\\d)?)\\s*$",
-          "description": "Shortest time between remote checks, such as 15m, 1h30m, or 0:15, from 1m to 31d. Default: every run."
+          "description": "Shortest time between remote checks, such as 15m, 1h30m, or 0:15, from 1m to 31d. Default: every run.",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^\\s*(?:(?=\\d)(?:\\d+[dD])?(?:\\d+[hH])?(?:\\d+[mM])?(?:\\d+[sS])?|\\d+:[0-5]\\d(?::[0-5]\\d)?)\\s*$"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "layout": {
-          "type": "object",
           "description": "Subdirectory of each kind, and of plugins.",
-          "additionalProperties": false,
-          "properties": {
-            "skills": {
-              "$ref": "#/$defs/text"
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "skills": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/text"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "instructions": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/text"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "agents": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/text"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "prompts": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/text"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "mcp": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/text"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "resources": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/text"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "hooks": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/text"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "files": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/text"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "plugins": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/text"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
             },
-            "instructions": {
-              "$ref": "#/$defs/text"
-            },
-            "agents": {
-              "$ref": "#/$defs/text"
-            },
-            "prompts": {
-              "$ref": "#/$defs/text"
-            },
-            "mcp": {
-              "$ref": "#/$defs/text"
-            },
-            "resources": {
-              "$ref": "#/$defs/text"
-            },
-            "hooks": {
-              "$ref": "#/$defs/text"
-            },
-            "files": {
-              "$ref": "#/$defs/text"
-            },
-            "plugins": {
-              "$ref": "#/$defs/text"
+            {
+              "type": "null"
             }
-          }
+          ]
         },
         "exclude": {
-          "$ref": "#/$defs/texts",
-          "description": "File and directory names never read, at any depth. Replaces the built-in defaults, which keep secrets, caches, and authoring notes out."
+          "description": "File and directory names never read, at any depth. Replaces the built-in defaults, which keep secrets, caches, and authoring notes out.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/texts"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "allow": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^(?!.*\\\\)(?!(?:.*/)?\\.{0,2}(?:/|$))(?:\\*\\*(?:/.*)?|(?:\\*|files|plugins|skills)/(?:\\*\\*|[^/]+/.+))$"
-          },
-          "description": "Paths inside items to deliver even though the defaults or exclude leave them out, as <kind>/<name>/<path>, such as skills/review/fixtures/.env. * stays within one name, ** spans folders, and neither matches a leading dot."
+          "description": "Paths inside items to deliver even though the defaults or exclude leave them out, as <kind>/<name>/<path>, such as skills/review/fixtures/.env. * stays within one name, ** spans folders, and neither matches a leading dot.",
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(?!.*\\\\)(?!(?:.*/)?\\.{0,2}(?:/|$))(?:\\*\\*(?:/.*)?|(?:\\*|files|plugins|skills)/(?:\\*\\*|[^/]+/.+))$"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "include": {
-          "$ref": "#/$defs/selectors",
-          "minItems": 1,
-          "description": "Selectors of the items this source offers. Default: [\"*/*\"]."
+          "description": "Selectors of the items this source offers. Default: [\"*/*\"].",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/selectors",
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "disabled": {
-          "$ref": "#/$defs/selectors",
-          "description": "Selectors suppressed across every route from this source."
+          "description": "Selectors suppressed across every route from this source.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/selectors"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "rename": {
-          "type": "object",
           "description": "New item names by exact kind/name or plugins/plugin/kind/name selector.",
-          "additionalProperties": {
-            "$ref": "#/$defs/text"
-          }
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/text"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "secrets": {
-          "type": "boolean",
-          "description": "Let this source's MCP servers use ${secret:NAME} values from this machine (default: true for a local path, false for a Git remote)."
+          "description": "Let this source's MCP servers use ${secret:NAME} values from this machine (default: true for a local path, false for a Git remote).",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "format": {
-          "enum": [
-            "library",
-            "apm"
-          ],
-          "description": "How the directory is laid out: a SkillSinc library (default) or one APM package (apm.yml, .apm/, a SKILL.md, a plugin, or skills/)."
+          "description": "How the directory is laid out: a SkillSinc library (default) or one APM package (apm.yml, .apm/, a SKILL.md, a plugin, or skills/).",
+          "anyOf": [
+            {
+              "enum": [
+                "library",
+                "apm"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "mcp": {
-          "type": "boolean",
-          "description": "Format apm only: turn the package's self-defined MCP servers into items (default: true for a local path, false for a Git remote)."
+          "description": "Format apm only: turn the package's self-defined MCP servers into items (default: true for a local path, false for a Git remote).",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "destination": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "profile": {
+          "description": "Harness profile. Default: the destination name.",
+          "anyOf": [
+            {
+              "enum": [
+                "claude",
+                "copilot",
+                "vscode",
+                "codex",
+                "agents",
+                "generic",
+                "files"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "description": "Directory the harness reads. Required for generic and files.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enabled": {
+          "description": "false skips the destination entirely. Default: true.",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/text",
+          "description": "Unique name. A route with the name of an included route overrides that route's properties."
+        },
+        "sources": {
+          "description": "Source names.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/texts",
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "destinations": {
+          "description": "Destination names.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/texts",
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "include": {
+          "description": "kind/name glob patterns to select. Default: [\"*/*\"].",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/texts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exclude": {
+          "description": "kind/name glob patterns to drop after include.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/texts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "allow_lossy": {
+          "description": "Accept conversions that drop fields or change activation. Default: false.",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "plugins": {
+          "description": "expand splits plugins into skills, agents, prompts, and MCP servers; copy delivers each plugin's folder unchanged. Default: expand.",
+          "anyOf": [
+            {
+              "enum": [
+                "expand",
+                "copy"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "profiles": {
+          "description": "Sync profiles this route belongs to; it applies when one is active. Omit to apply on every run.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/texts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "false switches the route off; a destination only such routes reach is left alone. Default: true."
+        }
+      }
+    },
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "description": "Shown by skillsinc profiles.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "default": {
+          "description": "false applies the profile only when selected by --profile or SKILLSINC_PROFILES. Default: true.",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "when": {
+          "description": "Apply by default only where every listed condition holds. Omit to apply everywhere.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/condition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "description": "Host name globs, case-insensitive; matches the full or short name.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/texts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "os": {
+          "description": "Operating systems.",
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "windows",
+                  "macos",
+                  "linux"
+                ]
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "env": {
+          "description": "Environment variable to a value glob, true (set and non-empty), or false (unset or empty).",
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "$ref": "#/$defs/text"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "propertyNames": {
+                "minLength": 1
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "completeSource": {
+      "description": "What a source needs when nothing is included, so nothing can be inherited.",
+      "type": "object",
+      "additionalProperties": {
+        "not": {
+          "type": "null"
         }
       },
       "oneOf": [
@@ -321,31 +750,30 @@
             }
           }
         }
-      ]
-    },
-    "destination": {
-      "type": "object",
-      "additionalProperties": false,
+      ],
       "properties": {
-        "profile": {
-          "enum": [
-            "claude",
-            "copilot",
-            "vscode",
-            "codex",
-            "agents",
-            "generic",
-            "files"
-          ],
-          "description": "Harness profile. Default: the destination name."
+        "layout": {
+          "additionalProperties": {
+            "not": {
+              "type": "null"
+            }
+          }
         },
-        "path": {
-          "$ref": "#/$defs/text",
-          "description": "Directory the harness reads. Required for generic and files."
-        },
-        "enabled": {
-          "type": "boolean",
-          "description": "false skips the destination entirely. Default: true."
+        "rename": {
+          "additionalProperties": {
+            "not": {
+              "type": "null"
+            }
+          }
+        }
+      }
+    },
+    "completeDestination": {
+      "description": "What a destination needs when nothing is included, so nothing can be inherited.",
+      "type": "object",
+      "additionalProperties": {
+        "not": {
+          "type": "null"
         }
       },
       "if": {
@@ -367,102 +795,39 @@
         ]
       }
     },
-    "route": {
+    "completeRoute": {
+      "description": "What a route needs when nothing is included, so nothing can be inherited.",
       "type": "object",
+      "additionalProperties": {
+        "not": {
+          "type": "null"
+        }
+      },
       "required": [
         "sources",
         "destinations"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "sources": {
-          "$ref": "#/$defs/texts",
-          "minItems": 1,
-          "description": "Source names."
-        },
-        "destinations": {
-          "$ref": "#/$defs/texts",
-          "minItems": 1,
-          "description": "Destination names."
-        },
-        "include": {
-          "$ref": "#/$defs/texts",
-          "description": "kind/name glob patterns to select. Default: [\"*/*\"]."
-        },
-        "exclude": {
-          "$ref": "#/$defs/texts",
-          "description": "kind/name glob patterns to drop after include."
-        },
-        "allow_lossy": {
-          "type": "boolean",
-          "description": "Accept conversions that drop fields or change activation. Default: false."
-        },
-        "plugins": {
-          "enum": [
-            "expand",
-            "copy"
-          ],
-          "description": "expand splits plugins into skills, agents, prompts, and MCP servers; copy delivers each plugin's folder unchanged. Default: expand."
-        },
-        "profiles": {
-          "$ref": "#/$defs/texts",
-          "description": "Sync profiles this route belongs to; it applies when one is active. Omit to apply on every run."
-        }
-      }
+      ]
     },
-    "profile": {
+    "completeProfile": {
+      "description": "What a profile needs when nothing is included, so nothing can be inherited.",
       "type": "object",
-      "additionalProperties": false,
+      "additionalProperties": {
+        "not": {
+          "type": "null"
+        }
+      },
       "properties": {
-        "description": {
-          "$ref": "#/$defs/text",
-          "description": "Shown by skillsinc profiles."
-        },
-        "default": {
-          "type": "boolean",
-          "description": "false applies the profile only when selected by --profile or SKILLSINC_PROFILES. Default: true."
-        },
         "when": {
-          "$ref": "#/$defs/condition",
-          "description": "Apply by default only where every listed condition holds. Omit to apply everywhere."
+          "$ref": "#/$defs/completeCondition"
         }
       }
     },
-    "condition": {
+    "completeCondition": {
+      "description": "What a condition needs when nothing is included, so nothing can be inherited.",
       "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "host": {
-          "$ref": "#/$defs/texts",
-          "description": "Host name globs, case-insensitive; matches the full or short name."
-        },
-        "os": {
-          "type": "array",
-          "items": {
-            "enum": [
-              "windows",
-              "macos",
-              "linux"
-            ]
-          },
-          "description": "Operating systems."
-        },
-        "env": {
-          "type": "object",
-          "description": "Environment variable to a value glob, true (set and non-empty), or false (unset or empty).",
-          "additionalProperties": {
-            "oneOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "$ref": "#/$defs/text"
-              }
-            ]
-          },
-          "propertyNames": {
-            "minLength": 1
-          }
+      "additionalProperties": {
+        "not": {
+          "type": "null"
         }
       },
       "anyOf": [
@@ -496,7 +861,77 @@
             }
           }
         }
-      ]
+      ],
+      "properties": {
+        "env": {
+          "additionalProperties": {
+            "not": {
+              "type": "null"
+            }
+          }
+        }
+      }
+    }
+  },
+  "if": {
+    "required": [
+      "includes"
+    ]
+  },
+  "else": {
+    "properties": {
+      "sources": {
+        "additionalProperties": {
+          "$ref": "#/$defs/completeSource"
+        }
+      },
+      "destinations": {
+        "properties": {
+          "generic": {
+            "$ref": "#/$defs/completeDestination",
+            "if": {
+              "not": {
+                "required": [
+                  "profile"
+                ]
+              }
+            },
+            "then": {
+              "required": [
+                "path"
+              ]
+            }
+          },
+          "files": {
+            "$ref": "#/$defs/completeDestination",
+            "if": {
+              "not": {
+                "required": [
+                  "profile"
+                ]
+              }
+            },
+            "then": {
+              "required": [
+                "path"
+              ]
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/completeDestination"
+        }
+      },
+      "profiles": {
+        "additionalProperties": {
+          "$ref": "#/$defs/completeProfile"
+        }
+      },
+      "routes": {
+        "items": {
+          "$ref": "#/$defs/completeRoute"
+        }
+      }
     }
   }
 }

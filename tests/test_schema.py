@@ -60,8 +60,10 @@ class TestBundledSchema:
     def test_profiles_and_layout_match_the_code(self) -> None:
         """Profile names and layout keys follow the registry and kinds."""
         definitions = _schema()["$defs"]
-        profiles = definitions["destination"]["properties"]["profile"]["enum"]
-        layout = definitions["source"]["properties"]["layout"]["properties"]
+        profiles = definitions["destination"]["properties"]["profile"]["anyOf"][0][
+            "enum"
+        ]
+        layout = definitions["source"]["properties"]["layout"]["anyOf"][0]["properties"]
         expected = [profile.name for profile in ProfileRegistry().profiles]
         assert profiles == expected, f"Expected {expected}, got {profiles}"
         kinds = {kind.value for kind in Kind} | {"plugins"}

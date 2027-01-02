@@ -17,14 +17,14 @@ Commit `.config/skillsinc/config.json` and the `config.schema.json` beside it (e
 
 ## What changes in a project
 
-| Aspect                     | User configuration                       | Project configuration                     |
-| -------------------------- | ---------------------------------------- | ----------------------------------------- |
-| File                       | `$XDG_CONFIG_HOME/skillsinc/config.json` | `<project>/.config/skillsinc/config.json` |
-| Found by                   | default                                  | nearest one above the working directory   |
-| Relative paths resolve to  | the file's directory                     | the project root                          |
-| Destination default `path` | the harness's user folder                | the harness's project folder (below)      |
-| State and run lock         | `$XDG_STATE_HOME/skillsinc/`             | `<project>/.config/skillsinc/state/`      |
-| Remote source cache        | `$XDG_STATE_HOME/skillsinc/remotes/`     | the same shared cache                     |
+| Aspect                     | User configuration                       | Project configuration                                                               |
+| -------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------- |
+| File                       | `$XDG_CONFIG_HOME/skillsinc/config.json` | `<project>/.config/skillsinc/config.json`                                           |
+| Found by                   | default                                  | nearest one above the working directory                                             |
+| Relative paths resolve to  | the file's directory                     | the project root ([included files](configuration.md#includes): their own directory) |
+| Destination default `path` | the harness's user folder                | the harness's project folder (below)                                                |
+| State and run lock         | `$XDG_STATE_HOME/skillsinc/`             | `<project>/.config/skillsinc/state/`                                                |
+| Remote source cache        | `$XDG_STATE_HOME/skillsinc/remotes/`     | the same shared cache                                                               |
 
 Project folders by profile:
 

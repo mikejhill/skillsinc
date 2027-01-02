@@ -44,12 +44,14 @@ from PySide6.QtWidgets import (
 from skillsinc.config import PLUGIN_MODES, Config, ConfigurationError
 from skillsinc.configedit import (
     ROUTES,
+    SECTIONS,
     ConfigDocument,
     ConfigEditError,
     PendingWrite,
     Table,
 )
 from skillsinc.jsonc import Jsonc
+from skillsinc.layers import Layers
 from skillsinc.models import JsonValue
 from skillsinc.profiles.registry import ProfileRegistry
 from skillsinc.schedule import format_interval, parse_interval
@@ -130,6 +132,7 @@ PROFILES: Final = Section(
     ("description", "default", "when"),
 )
 ROUTE_FIELDS: Final = (
+    Field("name", "Name", hint="Overrides the included route of this name"),
     Field("sources", "Sources", "names", ("sources",)),
     Field("destinations", "Destinations", "names", ("destinations",)),
     Field("include", "Include", "list", hint="kind/name globs, one per line"),
@@ -137,12 +140,17 @@ ROUTE_FIELDS: Final = (
     Field("allow_lossy", "Allow lossy conversions", "bool"),
     Field("plugins", "Plugins", "choice", ("", *PLUGIN_MODES)),
     Field("profiles", "Profiles", "names", ("profiles",)),
+    Field("enabled", "Enabled", "bool", default=True),
 )
-ROUTE_COLUMNS: Final = ("sources", "destinations", "include", "profiles")
+ROUTE_COLUMNS: Final = ("sources", "destinations", "include", "profiles", "name")
 
 
 type Changed = Callable[[str, str, str], None]
 """Called with a section, an element's old name, and its new one ("": none)."""
+
+
+type Inherited = Callable[[str, str], dict[str, JsonValue]]
+"""Return the switches an element gets from included files, by section and name."""
 
 
 def cell(value: JsonValue | None) -> str:
@@ -235,10 +243,7 @@ class ElementDialog(QDialog):
             value = self._value(self.widgets[item.key])
             if value == self._initial[item.key]:
                 continue
-            present = item.key in self._table
-            if value is None or (
-                item.kind == "bool" and value == item.default and not present
-            ):
+            if value is None:
                 table.pop(item.key, None)
             else:
                 table[item.key] = value
@@ -304,7 +309,7 @@ class ElementDialog(QDialog):
 class SectionTab(QWidget):
     """A table of one section's elements with Add, Edit, and Remove."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - collaborators are injected for tests
         self,
         document: ConfigDocument,
         section: Section | None,
@@ -312,9 +317,11 @@ class SectionTab(QWidget):
         parent: QWidget | None = None,
         *,
         changed: Changed | None = None,
+        inherited: Inherited = lambda _section, _name: {},
     ) -> None:
         super().__init__(parent)
         self._document = document
+        self._inherited = inherited
         self._section = section
         self._names = names
         self._changed = changed
@@ -395,7 +402,12 @@ class SectionTab(QWidget):
             routes = self._document.routes()
             table = routes[row] if row is not None else {}
             dialog = ElementDialog(
-                "Route", ROUTE_FIELDS, table, names, parent=self.window()
+                "Route",
+                ROUTE_FIELDS,
+                table,
+                names,
+                shown=self._inherited(ROUTES, str(table.get("name", ""))),
+                parent=self.window(),
             )
         else:
             entries = self._document.section(self._section.name)
@@ -407,7 +419,7 @@ class SectionTab(QWidget):
                 names,
                 name=key,
                 taken=[existing for existing in entries if existing != key],
-                shown=self._effective(key),
+                shown=self._inherited(self._section.name, key) | self._effective(key),
                 parent=self.window(),
             )
         self.dialog = dialog
@@ -567,7 +579,13 @@ class SettingsWindow(QDialog):
             problems = [f"{err}. The configuration tabs are unavailable."]
         self._config_shown = config
         self._build_sections()
-        self.config_note.setText(f"Configuration: {config}")
+        note = f"Configuration: {config}"
+        if self.document is not None and self.document.includes:
+            note += (
+                "\nIt includes other files. These tabs show and edit only its own"
+                " values; run `skillsinc plan` to see the merged result."
+            )
+        self.config_note.setText(note)
         return problems
 
     def _target(self) -> Path:
@@ -728,9 +746,36 @@ class SettingsWindow(QDialog):
         document = self.document
         if document is None:
             return {}
+        names: dict[str, list[str]] = {
+            section: list(document.section(section)) for section in SECTIONS
+        }
+        layers = self._layers()
+        if layers is not None:
+            for section in SECTIONS:
+                merged = [entry.label for entry in layers.entries(section)]
+                names[section] += [n for n in merged if n not in names[section]]
+        return names
+
+    def _layers(self) -> Layers | None:
+        """Return the merge of the edited text with what it includes, if any."""
+        document = self.document
+        if document is None or not document.includes:
+            return None
+        try:
+            return document.validate(self._validate).layers
+        except ConfigurationError:
+            # Saving reports the problem; until then only the file's own values show
+            return None
+
+    def _inherited(self, section: str, name: str) -> dict[str, JsonValue]:
+        """Return the merged true/false values of an element, to show unset ones."""
+        layers = self._layers()
         return {
-            section: list(document.section(section))
-            for section in ("sources", "destinations", "profiles")
+            key: value
+            for entry in (layers.entries(section) if layers is not None else ())
+            if entry.label == name
+            for key, value in entry.values.items()
+            if isinstance(value, bool)
         }
 
     def _checked_profiles(self) -> list[str]:
@@ -763,7 +808,12 @@ class SettingsWindow(QDialog):
         if document is not None:
             for section in (SOURCES, DESTINATIONS, PROFILES, None):
                 tab = SectionTab(
-                    document, section, self._names, self, changed=self._section_changed
+                    document,
+                    section,
+                    self._names,
+                    self,
+                    changed=self._section_changed,
+                    inherited=self._inherited,
                 )
                 name = section.name if section else ROUTES
                 title = section.title if section else "Routes"

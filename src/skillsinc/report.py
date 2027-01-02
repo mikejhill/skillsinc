@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Sequence, Set
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Final
 
 from skillsinc.applier import DestinationResult
 from skillsinc.config import SourceConfig
 from skillsinc.history import SyncRecord
+from skillsinc.layers import NAMED, ROUTES, Layers, MergedEntry
 from skillsinc.models import Kind
 from skillsinc.plan import Action, Change, DestinationPlan, Plan
 from skillsinc.profiles.base import Profile
@@ -103,7 +105,7 @@ class Reporter:
 
     # Plans
 
-    def plan_text(
+    def plan_text(  # noqa: PLR0913 - independent parts of one report
         self,
         plan: Plan,
         *,
@@ -111,13 +113,23 @@ class Reporter:
         configuration: Sequence[ConfigChange] = (),
         configuration_warnings: Sequence[str] = (),
         selection: Selection | None = None,
+        layers: Layers | None = None,
     ) -> str:
         """Return a readable plan, one section per destination.
 
         ``configuration`` lists changes to the configuration file and the
-        schema beside it: planned for ``plan``, made for ``sync``.
+        schema beside it: planned for ``plan``, made for ``sync``. ``layers``
+        gives the files merged into the configuration, if it has includes.
         """
         lines: list[str] = [f"Project: {plan.project}"] if plan.project else []
+        if layers is not None:
+            # A scheduled sync would repeat the whole merge in every log entry
+            full = self._verbose or not applied
+            lines.extend(
+                self._layers_text(layers)
+                if full
+                else [f"Includes: {', '.join(map(str, layers.files[:-1])) or 'none'}"]
+            )
         if selection is not None and selection.origin is not Origin.NONE:
             active = ", ".join(selection.active) or "none"
             lines.append(f"Profiles: {active} (from {selection.origin.value})")
@@ -145,7 +157,7 @@ class Reporter:
         lines.append(self._summary(plan, applied=applied, configuration=configuration))
         return "\n".join(lines) + "\n"
 
-    def plan_json(
+    def plan_json(  # noqa: PLR0913 - independent parts of one report
         self,
         plan: Plan,
         results: Sequence[DestinationResult] | None = None,
@@ -153,6 +165,7 @@ class Reporter:
         configuration: Sequence[ConfigChange] = (),
         configuration_warnings: Sequence[str] = (),
         selection: Selection | None = None,
+        layers: Layers | None = None,
     ) -> str:
         """Return the plan (and, after a sync, the results) as versioned JSON."""
         outcome = {result.name: result for result in results or ()}
@@ -173,6 +186,7 @@ class Reporter:
                 {"action": change.action.value, "path": str(change.path)}
                 for change in configuration
             ],
+            "includes": None if layers is None else self._layers_json(layers),
             "destinations": [
                 self._destination_json(
                     destination, outcome.get(destination.destination.name)
@@ -190,6 +204,75 @@ class Reporter:
             for result in results
             if result.error is not None
         )
+
+    # Includes
+
+    @classmethod
+    def _layers_text(cls, layers: Layers) -> list[str]:
+        """Return the merged configuration: every entry and the file it is from."""
+        number = {file: f"[{at}]" for at, file in enumerate(layers.files, start=1)}
+        lines = ["Configuration files, later ones override earlier ones:"]
+        lines.extend(f"  {label} {file}" for file, label in number.items())
+        reached: dict[bool, set[str]] = {True: set(), False: set()}
+        for route in layers.entries(ROUTES):
+            reached[route.enabled].update(route.names("destinations"))
+        frozen = reached[False] - reached[True]
+        for section in (*NAMED, ROUTES):
+            entries = list(layers.entries(section))
+            if entries:
+                lines.append(f"  {section}:")
+            for entry in entries:
+                note = ""
+                if section == ROUTES:
+                    ends = ("sources", "destinations")
+                    note = ": " + " -> ".join(", ".join(entry.names(e)) for e in ends)
+                if not entry.enabled:
+                    note += " (disabled)"
+                elif section == "destinations" and entry.label in frozen:
+                    note += " (left alone, only disabled routes reach it)"
+                lines.append(cls._entry_text(entry, number, note))
+        if layers.removed:
+            lines.append("  removed:")
+            lines.extend(
+                f"    {'.'.join(key)} by {number[file]}"
+                for key, file in layers.removed.items()
+            )
+        return lines
+
+    @staticmethod
+    def _entry_text(entry: MergedEntry, number: Mapping[Path, str], note: str) -> str:
+        """Return one merged entry, its file, and what other files set in it."""
+        changed: dict[Path, list[str]] = {}
+        for key, file in entry.overrides.items():
+            changed.setdefault(file, []).append(key)
+        sets = "".join(
+            f"; {number[file]} sets {', '.join(keys)}" for file, keys in changed.items()
+        )
+        return f"    {entry.label} {number[entry.file]}{note}{sets}"
+
+    @staticmethod
+    def _layers_json(layers: Layers) -> dict[str, object]:
+        """Return the merged files, and each entry's origin, for the JSON report."""
+        return {
+            "files": [str(file) for file in layers.files],
+            **{
+                section: [
+                    {
+                        "name": entry.label,
+                        "file": str(entry.file),
+                        "overrides": {
+                            key: str(file) for key, file in entry.overrides.items()
+                        },
+                    }
+                    for entry in layers.entries(section)
+                ]
+                for section in (*NAMED, ROUTES)
+            },
+            "removed": [
+                {"key": ".".join(key), "file": str(file)}
+                for key, file in layers.removed.items()
+            ],
+        }
 
     # Profiles
 
