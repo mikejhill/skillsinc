@@ -184,6 +184,17 @@ class TestMerge:
         assert list(config.sources) == ["right"]
         assert config.sources["right"].path.resolve() == files.root / "real/lib"
 
+    def test_a_path_that_cannot_be_followed_is_not_simplified(
+        self, files: Files
+    ) -> None:
+        """Otherwise another library beside it would be read without an error."""
+        files.write("shared/s.json", {"sources": {"s": {"path": "gone/../lib"}}})
+        (files.root / "shared/lib").mkdir()
+
+        config = files.load({"includes": ["../shared/s.json"]})
+
+        assert config.sources["s"].path == files.root / "shared/gone/../lib"
+
     def test_home_paths(self, files: Files) -> None:
         """``~`` names the home folder."""
         target = files.environment.home / "dotfiles/shared.json"
@@ -254,6 +265,7 @@ class TestLocations:
         self, files: Files, url: str, expected: str
     ) -> None:
         """Git would read it from the folder SkillSinc runs in."""
+        (files.root / "team.git").mkdir()
         files.write("shared/git.json", {"sources": {"s": {"git": url}}})
 
         remote = files.load({"includes": ["../shared/git.json"]}).sources["s"].remote
@@ -413,7 +425,7 @@ class TestErrors:
         """Say which file wanted it."""
         error = files.fails({"includes": ["../gone.json"]})
 
-        assert f"included file not found: {files.root / 'gone.json'}" in error
+        assert f"included file not found: {files.main.parent / '../gone.json'}" in error
         assert f"included by {files.main}" in error
 
     def test_directory(self, files: Files) -> None:
@@ -439,9 +451,9 @@ class TestErrors:
     def test_unresolvable(self, files: Files, monkeypatch: pytest.MonkeyPatch) -> None:
         """A path the system cannot resolve is an error, not a traceback."""
 
-        def fail(_path: Path) -> Path:
+        def fail(_path: Path, *, strict: bool = False) -> Path:
             """Simulate a loop of links."""
-            raise OSError("synthetic")
+            raise OSError(f"synthetic, {strict=}")
 
         files.write("main/config.json", BASE)
         monkeypatch.setattr(Path, "resolve", fail)

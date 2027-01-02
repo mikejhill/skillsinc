@@ -214,17 +214,21 @@ class LayerReader:
         ]
 
     @staticmethod
-    def _tidy(path: Path) -> Path:
+    def _tidy(path: Path, *, may_be_missing: bool = False) -> Path:
         """Return ``path`` absolute, without ``..`` unless that leads elsewhere.
 
         The system follows a link before ``..``, so dropping both would name
-        another file than the one that is read.
+        another file than the one that is read. A path that cannot be followed
+        keeps its ``..`` and fails when read, rather than reading its neighbour;
+        only a destination, which a sync creates, ``may_be_missing``.
         """
+        strict = not may_be_missing
         plain, tidy = path.absolute(), absolute(path)
         try:
-            return tidy if plain.resolve() == tidy.resolve() else plain
+            same = plain.resolve(strict=strict) == tidy.resolve(strict=strict)
         except (OSError, RuntimeError):
             return plain
+        return tidy if same else plain
 
     @staticmethod
     def _identity(path: Path) -> object:
@@ -273,7 +277,9 @@ class LayerReader:
                 raw = entry.get("path") if isinstance(entry, dict) else None
                 if isinstance(entry, dict) and isinstance(raw, str) and raw:
                     target = self._environment.expand(raw, path.parent)
-                    entry["path"] = str(self._tidy(target))
+                    entry["path"] = str(
+                        self._tidy(target, may_be_missing=section != SOURCES)
+                    )
                 url = entry.get("git") if isinstance(entry, dict) else None
                 if isinstance(entry, dict) and isinstance(url, str) and local(url):
                     target = self._environment.expand(url, path.parent)
