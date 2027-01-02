@@ -115,6 +115,12 @@ def route_label(index: int, route: object) -> str:
     return name if isinstance(name, str) and name else f"{ROUTES}[{index}]"
 
 
+def local(url: str) -> bool:
+    """Return True if Git reads ``url`` as a path, not a URL or ``host:path``."""
+    before_slash = url.partition("/")[0]
+    return bool(url) and not url.startswith("-") and ":" not in before_slash
+
+
 class LayerReader:
     """Read a configuration file together with everything it includes."""
 
@@ -157,7 +163,7 @@ class LayerReader:
         path: Path,
         data: Object,
         chain: tuple[Path, ...],
-        seen: set[Path],
+        seen: set[object],
         layers: list[tuple[Path, Object]],
     ) -> None:
         """Append everything ``path`` includes, then ``path`` itself.
@@ -193,13 +199,18 @@ class LayerReader:
         ]
 
     @staticmethod
-    def _identity(path: Path) -> Path:
-        """Return the real path, so links to one file count as that file."""
+    def _identity(path: Path) -> object:
+        """Return what names the file itself, whatever link or spelling led to it."""
         try:
-            return path.resolve()
+            resolved = path.resolve()
+            # Some network drives give every file the same empty number
+            status = resolved.stat() if resolved.is_file() else None
         except (OSError, RuntimeError) as err:
             msg = f"cannot resolve configuration file {path}: {err}"
             raise ConfigurationError(msg) from err
+        if status is None or not status.st_ino:
+            return resolved
+        return status.st_dev, status.st_ino
 
     @staticmethod
     def _check_included(path: Path, data: Object) -> None:
@@ -220,13 +231,21 @@ class LayerReader:
             raise ConfigurationError(msg)
 
     def _anchor(self, path: Path, data: Object) -> None:
-        """Make the entry paths in an included file absolute from its own folder."""
+        """Make the entry paths in an included file absolute from its own folder.
+
+        A ``git`` location may be a local path too, which Git would otherwise
+        resolve against the folder SkillSinc happens to run in.
+        """
         for section in LOCATED:
             entries = data.get(section)
             for entry in entries.values() if isinstance(entries, dict) else ():
                 raw = entry.get("path") if isinstance(entry, dict) else None
                 if isinstance(entry, dict) and isinstance(raw, str) and raw:
                     entry["path"] = str(self._environment.expand(raw, path.parent))
+                url = entry.get("git") if isinstance(entry, dict) else None
+                if isinstance(entry, dict) and isinstance(url, str) and local(url):
+                    target = absolute(self._environment.expand(url, path.parent))
+                    entry["git"] = target.as_posix()
 
     @staticmethod
     def _parse(
@@ -316,6 +335,13 @@ class Merger:
                     self._replace_location(current, value, child)
                 self._merge(current, value, child)
             else:
+                # A wrong type fails here, because a later layer could replace
+                # it and hide that it erased what an earlier layer set
+                entry = key in {(section,) for section in NAMED}
+                if not isinstance(value, dict) and (entry or isinstance(current, dict)):
+                    self._fail(child, "expected an object")
+                if isinstance(value, dict) and current is not None:
+                    self._fail(child, "an included file sets this to a plain value")
                 self._forget(child)
                 base[name] = self._added(value, child)
 

@@ -294,6 +294,28 @@ class TestConfiguration:
         shared.unlink()
         assert window._names()["sources"] == ["library"]
 
+    def test_an_inherited_switch_can_be_turned_on(
+        self, tray: Tray, window: SettingsWindow
+    ) -> None:
+        """A route an included file disabled shows as off, and on is written."""
+        route = {"name": "r", "sources": ["library"], "destinations": ["target"]}
+        shared = {"version": 1, "routes": [{**route, "enabled": False}]}
+        tray.sandbox.config_path.with_name("shared.json").write_text(json.dumps(shared))
+        data = {**_config(tray), "includes": ["shared.json"], "routes": [{"name": "r"}]}
+        tray.sandbox.config_path.write_text(json.dumps(data), encoding="utf-8")
+        window.load()
+        routes = window.section_tabs["routes"]
+        routes.table.selectRow(0)
+        routes.edit()
+        enabled = _dialog(routes).widgets["enabled"]
+        assert isinstance(enabled, QCheckBox)
+        assert not enabled.isChecked()
+        enabled.setChecked(True)
+        _dialog(routes).try_accept()
+
+        assert window.save(), window.error.text()
+        assert _config(tray)["routes"] == [{"name": "r", "enabled": True}]
+
     def test_profiles_and_route_removal(
         self, tray: Tray, window: SettingsWindow
     ) -> None:

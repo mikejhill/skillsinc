@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from typing import TextIO
 
 from skillsinc.exceptions import ConfigurationError
+from skillsinc.paths import absolute
 
 MANIFEST_VERSION: Final = 2
 READABLE_VERSIONS: Final = frozenset({1, MANIFEST_VERSION})
@@ -218,7 +219,8 @@ class ManifestStore:
                 manifest belongs to another path.
         """
         manifest = self._load(destination, str(root))
-        if Path(manifest.root) != root:
+        # Roots recorded relative to a project come back without ``..``
+        if absolute(Path(manifest.root)) != absolute(root):
             path = self.path(destination)
             moved = path if path.is_file() else self.journal_path(destination)
             msg = (

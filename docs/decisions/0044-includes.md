@@ -21,6 +21,9 @@ A merge can lose things, and SkillSinc deletes the output of a destination that 
 - **Routes get `enabled`.** A list has no key to set to `null`. A destination only disabled routes reach is frozen, like one only inactive profiles reach, so switching off a route never empties a harness folder.
 - **Dangling names are errors.** Removing a source that an enabled route uses fails instead of narrowing the route.
 - **An included file is a whole configuration file**: it needs `version`, so an empty or truncated file is refused instead of merging as nothing. `project` is refused, since an include must not move a configuration's state.
+- **Each layer is checked for shape before it merges.** A value where an object belongs would erase what earlier files set, and a later file could hide it from validation.
+- **A destination may not change a file the run reads.** A retired destination could own the folder an included file sits in, so such a plan is blocked.
+- **Disabling a route equals removing it** where other routes still deliver: local edits to a block they share are overwritten, and `plan` says so. Only `disabled` on a source blocks that.
 - **Relative paths belong to the file they are written in.** A file reached twice merges once, at its first place, so shared bases do not double routes or undo overrides.
 - **The file being run owns the state.** Manifests, history, and one-time upgrades are keyed to it, and included files are never written.
 - **`plan` prints the merge** with the file behind each value. `sync` prints one line, because a scheduled run would repeat the rest in every log entry.

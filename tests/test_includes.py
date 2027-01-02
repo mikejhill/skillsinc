@@ -159,6 +159,17 @@ class TestMerge:
         assert len(config.routes) == 2
         assert not config.destinations["claude"].enabled, "Expected one.json to win"
 
+    def test_a_hard_link_is_the_same_file(self, files: Files) -> None:
+        """Another name for an included file does not undo what came between."""
+        (files.root / "alias.json").hardlink_to(files.root / "shared/base.json")
+        files.write("off.json", {"routes": [{"name": "main", "enabled": False}]})
+
+        config = files.load(
+            {"includes": ["../shared/base.json", "../off.json", "../alias.json"]}
+        )
+
+        assert [route.name for route in config.inactive_routes] == ["main"]
+
     def test_home_paths(self, files: Files) -> None:
         """``~`` names the home folder."""
         target = files.environment.home / "dotfiles/shared.json"
@@ -215,6 +226,26 @@ class TestLocations:
         remote = config.sources["team"].remote
         assert remote is not None
         assert (remote.label, remote.ref) == ("me/skills", "main")
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("./team.git", "{root}/shared/team.git"),
+            ("../team.git", "{root}/team.git"),
+            ("git@host:team.git", "git@host:team.git"),
+            ("https://host/team.git", "https://host/team.git"),
+        ],
+    )
+    def test_a_local_git_path_belongs_to_its_file(
+        self, files: Files, url: str, expected: str
+    ) -> None:
+        """Git would read it from the folder SkillSinc runs in."""
+        files.write("shared/git.json", {"sources": {"s": {"git": url}}})
+
+        remote = files.load({"includes": ["../shared/git.json"]}).sources["s"].remote
+
+        assert remote is not None
+        assert remote.url == expected.format(root=files.root.as_posix())
 
 
 class TestNull:
@@ -413,6 +444,26 @@ class TestErrors:
         """``includes`` is always a list of paths."""
         assert "expected a list of file paths" in files.fails({"includes": value})
 
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [("claude", False), ("new", "x"), ("claude", {"path": {}})],
+    )
+    def test_a_wrong_type_is_not_hidden_by_a_later_file(
+        self, files: Files, name: str, value: object
+    ) -> None:
+        """Otherwise it would quietly erase what the shared file set."""
+        files.write("bad.json", {"destinations": {name: value}})
+        includes = [*BASE["includes"], "../bad.json"]
+
+        error = files.fails({"includes": includes, "destinations": {name: {}}})
+
+        assert f"{files.root / 'bad.json'}: destinations.{name}" in error
+
+    def test_an_object_is_not_replaced_by_a_value(self, files: Files) -> None:
+        """The rule holds inside entries too."""
+        error = files.fails(BASE | {"profiles": {"work": {"when": True}}})
+        assert "profiles.work.when: expected an object" in error
+
 
 class TestRuns:
     """Plan and sync with a shared file."""
@@ -457,6 +508,47 @@ class TestRuns:
 
         assert sandbox.run("sync") == (2, "")
         assert sorted(sandbox.root.rglob("*")) == before
+
+    def test_a_destination_never_deletes_an_included_file(
+        self, sandbox: Sandbox
+    ) -> None:
+        """A retired destination that owns the shared file is blocked instead."""
+        shared = sandbox.library / "files/shared.json"
+        shared.parent.mkdir()
+        shared.write_text('{"version": 1}', encoding="utf-8")
+        sandbox.configure()
+        assert sandbox.run("sync")[0] == 0
+        delivered = sandbox.root / "files/shared.json"
+        sandbox.config_path.write_text(
+            json.dumps({"version": 1, "includes": [str(delivered)]}), encoding="utf-8"
+        )
+
+        status, output = sandbox.run("sync")
+
+        assert status == 1, output
+        assert f"would delete {delivered}, a configuration file this run" in output
+        assert delivered.is_file()
+
+    def test_parent_paths_in_a_project_sync_twice(self, sandbox: Sandbox) -> None:
+        """The recorded folder and the configured one are compared alike."""
+        folder = sandbox.environment.working_directory / "repo/.config/skillsinc"
+        folder.mkdir(parents=True)
+        shared = {
+            "version": 1,
+            "sources": {"s": {"path": sandbox.library.as_posix()}},
+            "destinations": {"out": {"profile": "generic", "path": "../../out"}},
+            "routes": [{"sources": ["s"], "destinations": ["out"]}],
+        }
+        (folder / "shared.json").write_text(json.dumps(shared), encoding="utf-8")
+        main = folder / "config.json"
+        main.write_text('{"version": 1, "includes": ["shared.json"]}')
+        argv = ("sync", "--config", str(main))
+        assert sandbox.run(*argv)[0] == 0
+
+        status, output = sandbox.run(*argv)
+
+        assert status == 0, output
+        assert "up to date" in output, output
 
     def test_disabling_a_shared_route_deletes_nothing(self, sandbox: Sandbox) -> None:
         """The destination keeps what it has."""

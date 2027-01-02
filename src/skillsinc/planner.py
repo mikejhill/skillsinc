@@ -24,7 +24,7 @@ from skillsinc.models import (
     Kind,
     Rendering,
 )
-from skillsinc.paths import Environment
+from skillsinc.paths import Environment, destination_file
 from skillsinc.plan import Change, DestinationPlan, ItemWithheld, Plan, Skip
 from skillsinc.profiles.registry import ProfileRegistry
 from skillsinc.sources import UNREADABLE, SourceReader
@@ -159,8 +159,9 @@ class Planner:
                 copied=copied,
                 adopt=adopt,
             )
-        plans = tuple(planned[name] for name in targets)
         retired, unknown = ((), ()) if only else self._retired(config)
+        plans = tuple(self._sparing(config, planned[name]) for name in targets)
+        retired = tuple(self._sparing(config, plan) for plan in retired)
         used = {
             source
             for route in config.routes
@@ -194,6 +195,31 @@ class Planner:
         )
 
     # Steps
+
+    @staticmethod
+    def _sparing(config: Config, plan: DestinationPlan) -> DestinationPlan:
+        """Block ``plan`` if it would change a configuration file in use.
+
+        An included file may sit in a folder a destination owned earlier, and
+        deleting it would leave every later run without its configuration.
+        """
+        files = (config.path,) if config.layers is None else config.layers.files
+        names = {file.name.casefold() for file in (*files, *map(Path.resolve, files))}
+        for change in plan.changes:
+            target = destination_file(plan.destination.path, change.path)
+            # Comparing names first keeps the disk out of every other change
+            if (
+                change.writes
+                and target.name.casefold() in names
+                and target.exists()
+                and any(target.samefile(file) for file in files if file.exists())
+            ):
+                reason = (
+                    f"would {change.action.value} {target}, a configuration file this"
+                    " run reads; move that file out of the destination"
+                )
+                return replace(plan, changes=(), errors=(*plan.errors, reason))
+        return plan
 
     @staticmethod
     def _config_key(config: Config) -> str:
